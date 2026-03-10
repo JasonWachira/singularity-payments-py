@@ -1,0 +1,427 @@
+---
+title: Reversals
+description: Reverse M-Pesa transactions to return funds to customers
+---
+
+import { Tab, Tabs } from "fumadocs-ui/components/tabs";
+
+## Overview
+
+Reversals allow you to reverse completed M-Pesa transactions and return funds to the customer. This is useful for refunds, incorrect payments, or cancelled orders.
+
+## How It Works
+
+1. **Initiate Reversal**: Your application sends a reversal request to M-Pesa with the original transaction ID
+2. **M-Pesa Processes**: M-Pesa validates and processes the reversal request
+3. **Receive Callback**: M-Pesa sends the reversal result to your callback URL
+4. **Process Result**: Your application processes the reversal confirmation
+
+## Implementation
+
+### Server-Side
+
+```python
+response = await mpesa.reversal({
+    "transactionID": "RJK91H4K0V",
+    "amount": 100,
+    "remarks": "Refund for cancelled order",
+    "occasion": "Order #12345 cancelled",
+})
+```
+
+The response will look like this if successful:
+
+```json
+{
+  "ConversationID": "AG_20240122_00004e4e9b8b9d9e9f9g",
+  "OriginatorConversationID": "29115-34620561-1",
+  "ResponseCode": "0",
+  "ResponseDescription": "Accept the service request successfully."
+}
+```
+
+### Complete Example with Database
+
+```python
+from typing import TypedDict
+from datetime import datetime
+
+from app.db import db
+from app.lib.mpesa import mpesa
+
+
+class ReversalRequest(TypedDict):
+    paymentId: str
+    reason: str
+
+
+async def initiate_reversal(request: ReversalRequest):
+    payment_id = request["paymentId"]
+    reason = request["reason"]
+
+    try:
+        # 1. Get the original payment from database
+        payment = await db.payments.find_unique(
+            where={"id": payment_id}
+        )
+
+        if not payment:
+            raise Exception("Payment not found")
+
+        if payment.status != "completed":
+            raise Exception("Can only reverse completed payments")
+
+        if not payment.mpesa_receipt_number:
+            raise Exception("M-Pesa receipt number not found")
+
+        # 2. Initiate M-Pesa reversal
+        response = await mpesa.reversal({
+            "transactionID": payment.mpesa_receipt_number,
+            "amount": float(payment.amount),
+            "remarks": reason,
+            "occasion": f"Reversal for payment {payment_id}",
+        })
+
+        # 3. Store the reversal with pending status
+        await db.reversals.create(
+            data={
+                "conversation_id": response["ConversationID"],
+                "originator_conversation_id": response["OriginatorConversationID"],
+                "payment_id": payment_id,
+                "transaction_id": payment.mpesa_receipt_number,
+                "amount": payment.amount,
+                "reason": reason,
+                "status": "pending",
+                "created_at": datetime.utcnow(),
+            }
+        )
+
+        # 4. Update payment status
+        await db.payments.update(
+            where={"id": payment_id},
+            data={
+                "status": "reversal_pending",
+                "updated_at": datetime.utcnow(),
+            },
+        )
+
+        return {
+            "success": True,
+            "conversationId": response["ConversationID"],
+            "message": response["ResponseDescription"],
+        }
+
+    except Exception as error:
+        print("Reversal failed:", error)
+        raise
+```
+
+### Handling Reversal Callbacks
+
+```python
+import os
+from datetime import datetime
+from singularity_payments import MpesaClient
+from app.db import db
+from app.services.notifications import send_reversal_notification
+
+
+async def on_reversal_result(data):
+    if data["isSuccess"]:
+        print("Reversal successful:", {
+            "transactionId": data["transactionId"],
+        })
+
+        # Update reversal record
+        await db.reversals.update(
+            where={"transaction_id": data["transactionId"]},
+            data={
+                "status": "completed",
+                "completed_at": datetime.utcnow(),
+                "updated_at": datetime.utcnow(),
+            },
+        )
+
+        # Update original payment
+        await db.payments.update(
+            where={"mpesa_receipt_number": data["transactionId"]},
+            data={
+                "status": "reversed",
+                "updated_at": datetime.utcnow(),
+            },
+        )
+
+        # Notify customer
+        await send_reversal_notification(data["transactionId"])
+
+    else:
+        print("Reversal failed:", {
+            "error": data["errorMessage"],
+        })
+
+        # Update reversal status
+        await db.reversals.update(
+            where={"transaction_id": data["transactionId"]},
+            data={
+                "status": "failed",
+                "error_message": data["errorMessage"],
+                "updated_at": datetime.utcnow(),
+            },
+        )
+
+        # Restore original payment status
+        await db.payments.update(
+            where={"mpesa_receipt_number": data["transactionId"]},
+            data={
+                "status": "completed",
+                "updated_at": datetime.utcnow(),
+            },
+        )
+
+
+mpesa = MpesaClient(
+    config={
+        # ... your config
+    },
+    options={
+        "callbackOptions": {
+            "onReversalResult": on_reversal_result,
+        }
+    },
+)
+```
+
+## API Reference
+
+### Reversal Request
+
+```python
+from typing import TypedDict, Literal, NotRequired
+
+class ReversalRequest(TypedDict):
+    transactionID: str
+    amount: float
+    receiverParty: NotRequired[str]
+    receiverIdentifierType: NotRequired[Literal["1", "2", "4", "11"]]
+    remarks: NotRequired[str]
+    occasion: NotRequired[str]
+    resultUrl: NotRequired[str]
+    timeoutUrl: NotRequired[str]
+```
+
+#### Parameters
+
+| Parameter                | Type   | Required | Description                                                                   |
+| ------------------------ | ------ | -------- | ----------------------------------------------------------------------------- |
+| `transactionID`          | string | Yes      | M-Pesa transaction ID to reverse (receipt number)                             |
+| `amount`                 | number | Yes      | Amount to reverse in KES. Must match original amount                          |
+| `receiverParty`          | string | No       | Receiving party shortcode. Defaults to config shortcode                       |
+| `receiverIdentifierType` | string | No       | Identifier type: 1=MSISDN, 2=Till, 4=Paybill, 11=Shortcode. Defaults to `11` |
+| `remarks`                | string | No       | Reason for reversal. Defaults to "Transaction reversal"                       |
+| `occasion`               | string | No       | Additional information                                                        |
+| `resultUrl`              | string | No       | Override default callback URL for results                                     |
+| `timeoutUrl`             | string | No       | Override default timeout URL                                                  |
+
+### Reversal Response
+
+```python
+class ReversalResponse(TypedDict):
+    ConversationID: str
+    OriginatorConversationID: str
+    ResponseCode: str
+    ResponseDescription: str
+```
+
+#### Response Codes
+
+| Code           | Description               | Action                           |
+| -------------- | ------------------------- | -------------------------------- |
+| `0`            | Success. Request accepted | Wait for callback                |
+| `1`            | Rejected                  | Check error message and retry    |
+| `500.001.1001` | Invalid credentials       | Verify consumer key/secret       |
+| `404.001.03`   | Invalid transaction ID    | Verify transaction ID is correct |
+
+### Callback Data Structure
+
+```python
+class ReversalCallbackData(TypedDict):
+    isSuccess: bool
+    transactionId: NotRequired[str]
+    errorMessage: NotRequired[str]
+```
+
+## Best Practices
+
+### 1. Validate Before Reversing
+
+Always verify the transaction exists and is eligible for reversal:
+
+```python
+from datetime import datetime, timedelta
+
+async def can_reverse(transaction_id: str) -> bool:
+    payment = await db.payments.find_unique(
+        where={"mpesa_receipt_number": transaction_id}
+    )
+
+    if not payment:
+        return False
+    if payment.status != "completed":
+        return False
+    if payment.is_reversed:
+        return False
+
+    # Check if transaction is within reversal window (e.g., 30 days)
+    days_since_payment = (datetime.utcnow() - payment.completed_at).days
+    if days_since_payment > 30:
+        return False
+
+    return True
+```
+
+### 2. Store Reversal Attempts
+
+Track all reversal attempts for audit purposes:
+
+```python
+await db.reversal_attempts.create(
+    data={
+        "payment_id": payment.id,
+        "transaction_id": payment.mpesa_receipt_number,
+        "amount": payment.amount,
+        "reason": reason,
+        "initiated_by": user_id,
+        "status": "pending",
+        "conversation_id": response["ConversationID"],
+    }
+)
+```
+
+### 3. Handle Partial Reversals
+
+If you need to reverse only part of a transaction, create a new B2C payment instead:
+
+```python
+# Don't use reversal for partial amounts
+# Use B2C payment instead
+await mpesa.b2c({
+    "amount": partial_amount,
+    "phoneNumber": customer.phone,
+    "commandID": "BusinessPayment",
+    "remarks": "Partial refund",
+})
+```
+
+### 4. Implement Reversal Limits
+
+Protect against accidental multiple reversals:
+
+```python
+from datetime import datetime, timedelta
+
+recent_reversals = await db.reversals.count(
+    where={
+        "payment_id": payment.id,
+        "created_at": {"gte": datetime.utcnow() - timedelta(hours=24)},
+    }
+)
+
+if recent_reversals > 0:
+    raise Exception("Reversal already attempted for this payment")
+```
+
+### 5. Notify All Parties
+
+Keep customers and admins informed:
+
+```python
+async def on_reversal_result(data):
+    if data["isSuccess"]:
+        # Notify customer
+        await send_email(
+            to=customer.email,
+            subject="Refund Processed",
+            body=f"Your refund of KES {amount} has been processed.",
+        )
+
+        # Notify admin
+        await notify_admin(
+            message=f"Reversal completed for transaction {data['transactionId']}",
+        )
+```
+
+## Troubleshooting
+
+### "Invalid Transaction ID"
+
+**Cause**: Transaction ID is incorrect or doesn't exist
+
+**Solution**:
+
+- Verify you're using the M-Pesa receipt number from the original transaction
+- Check the transaction exists in M-Pesa's system
+- Ensure the transaction is recent enough to be reversed
+
+### "Transaction Already Reversed"
+
+**Cause**: The transaction has already been reversed
+
+**Solution**:
+
+- Check your database for existing reversal records
+- Implement duplicate reversal prevention
+- Query M-Pesa transaction status before attempting reversal
+
+### "Insufficient Permissions"
+
+**Cause**: Initiator credentials don't have reversal permissions
+
+**Solution**:
+
+```python
+# Verify credentials in config
+mpesa = MpesaClient(
+    config={
+        "initiatorName": "YOUR_INITIATOR_NAME",
+        "securityCredential": "YOUR_SECURITY_CREDENTIAL",
+        # These must have reversal permissions
+    }
+)
+```
+
+### Callback Not Received
+
+**Causes**:
+
+1. Result URL not publicly accessible
+2. Firewall blocking Safaricom IPs
+3. Incorrect route configuration
+
+**Solutions**:
+
+```bash
+# 1. Use ngrok for local development
+ngrok http 8000
+
+# 2. Verify your reversal result route exists
+
+# 3. Check Safaricom IPs are allowed
+# 196.201.214.200, 196.201.214.206, etc.
+```
+
+### Amount Mismatch
+
+**Cause**: Reversal amount doesn't match original transaction amount
+
+**Solution**:
+
+- M-Pesa requires full transaction reversals
+- For partial refunds, use B2C payments instead
+
+## Important Notes
+
+1. **Full Reversals Only**: M-Pesa reversals must be for the full transaction amount
+2. **Time Limits**: Reversals are typically limited to transactions within 30 days
+3. **One Reversal Per Transaction**: Each transaction can only be reversed once
+4. **Initiator Permissions**: Ensure your initiator has reversal permissions enabled
+5. **Customer Impact**: Funds are returned to the customer's M-Pesa account immediately upon success

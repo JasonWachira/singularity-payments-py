@@ -1,0 +1,612 @@
+---
+title: B2B Payments
+description: Send money from your business to businesses using M-Pesa B2B
+---
+
+import { Tab, Tabs } from "fumadocs-ui/components/tabs";
+
+## Overview
+
+B2B (Business to Business) payments allow you to send money from your business account to another business account. This is useful for supplier payments, inter-company transfers, and business-to-business transactions.
+
+## How It Works
+
+1. **Initiate Payment**: Your application sends a B2B request to M-Pesa
+2. **M-Pesa Processes**: M-Pesa validates and processes the transaction
+3. **Business Receives**: Money is deposited to the receiving business account
+4. **Receive Callback**: M-Pesa sends the result to your callback URL
+5. **Process Result**: Your application processes the payment confirmation
+
+## Basic Usage
+
+### Server-Side
+
+```python
+response = await mpesa.b2b({
+    "amount": 5000,
+    "partyB": "600998",
+    "commandID": "BusinessPayBill",
+    "senderIdentifierType": "4",
+    "receiverIdentifierType": "4",
+    "accountReference": "INV-2024-001",
+    "remarks": "Payment for supplies",
+    "resultUrl": "https://your-domain.ngrok-free.dev/api/mpesa/b2b-result",
+    "timeoutUrl": "https://your-domain.ngrok-free.dev/api/mpesa/b2b-timeout",
+})
+```
+
+The `resultUrl` and `timeoutUrl` are required fields. They default to the URLs in the config, but if you are doing more than one type of M-Pesa transaction in your app, you will have different endpoints to handle each transaction.
+
+#### If you are only doing B2B payments
+
+You can update your env to this:
+
+```
+MPESA_RESULT_URL=https://yourdomain.com/api/mpesa/b2b-result
+MPESA_TIMEOUT_URL=https://yourdomain.com/api/mpesa/b2b-timeout
+```
+
+The response will look like this if successful:
+
+```json
+{
+  "ConversationID": "AG_20231222_00004e3c6a87f9f8a4e1",
+  "OriginatorConversationID": "12345-67890-1",
+  "ResponseCode": "0",
+  "ResponseDescription": "Accept the service request successfully."
+}
+```
+
+## Command IDs
+
+B2B supports different types of business transfers:
+
+| Command ID                   | Use Case           | Description                                   |
+| ---------------------------- | ------------------ | --------------------------------------------- |
+| `BusinessPayBill`            | Paybill to Paybill | Transfer from your Paybill to another Paybill |
+| `BusinessBuyGoods`           | Paybill to Till    | Transfer from your Paybill to a Till number   |
+| `DisburseFundsToBusiness`    | Utility payments   | Disburse funds to business utility accounts   |
+| `BusinessToBusinessTransfer` | General transfers  | Standard business-to-business transfers       |
+| `MerchantToMerchantTransfer` | Merchant transfers | Between merchant accounts                     |
+
+## Identifier Types
+
+| Type | Description | Usage          |
+| ---- | ----------- | -------------- |
+| `1`  | MSISDN      | Mobile number  |
+| `2`  | Till Number | Buy Goods Till |
+| `4`  | Paybill     | Paybill number |
+
+## Complete Example
+
+```python
+from typing import TypedDict
+from datetime import datetime
+
+from app.db import db, payments, suppliers, invoices
+from app.lib.mpesa import mpesa
+
+
+class SupplierPaymentRequest(TypedDict):
+    supplierId: str
+    invoiceId: str
+    amount: float
+
+
+async def pay_supplier(request: SupplierPaymentRequest):
+    supplier_id = request["supplierId"]
+    invoice_id = request["invoiceId"]
+    amount = request["amount"]
+
+    try:
+        supplier = await db.suppliers.find_unique(
+            where={"id": supplier_id}
+        )
+
+        if not supplier:
+            raise Exception("Supplier not found")
+
+        invoice = await db.invoices.find_unique(
+            where={"id": invoice_id}
+        )
+
+        if not invoice:
+            raise Exception("Invoice not found")
+
+        if invoice.status == "paid":
+            raise Exception("Invoice already paid")
+
+        response = await mpesa.b2b({
+            "amount": float(amount),
+            "partyB": supplier.paybill_number,
+            "commandID": "BusinessPayBill",
+            "senderIdentifierType": "4",
+            "receiverIdentifierType": "4",
+            "accountReference": invoice.invoice_number,
+            "remarks": f"Payment for invoice {invoice.invoice_number}",
+        })
+
+        await db.payments.create(
+            data={
+                "conversation_id": response["ConversationID"],
+                "originator_conversation_id": response["OriginatorConversationID"],
+                "supplier_id": supplier_id,
+                "invoice_id": invoice_id,
+                "amount": amount,
+                "status": "pending",
+                "created_at": datetime.utcnow(),
+            }
+        )
+
+        return {
+            "success": True,
+            "conversationId": response["ConversationID"],
+            "message": response["ResponseDescription"],
+        }
+
+    except Exception as error:
+        print("Supplier payment failed:", error)
+        raise
+```
+
+## Handling Callbacks
+
+Configure callbacks in your M-Pesa client initialization:
+
+```python
+import os
+from datetime import datetime
+from singularity_payments import MpesaClient
+from app.db import db
+
+
+async def on_b2b_result(data):
+    if data["isSuccess"]:
+        print("B2B Payment successful:", {
+            "transactionId": data["transactionId"],
+            "amount": data["amount"],
+        })
+
+        await db.payments.update(
+            where={"conversation_id": data["conversationId"]},
+            data={
+                "status": "completed",
+                "transaction_id": data["transactionId"],
+                "completed_at": datetime.utcnow(),
+            },
+        )
+
+        await db.invoices.update(
+            where={"id": data["invoiceId"]},
+            data={
+                "status": "paid",
+                "paid_at": datetime.utcnow(),
+            },
+        )
+
+        await send_payment_confirmation(data["supplierId"], data["invoiceId"])
+
+    else:
+        print("B2B Payment failed:", data["errorMessage"])
+
+        await db.payments.update(
+            where={"conversation_id": data["conversationId"]},
+            data={
+                "status": "failed",
+                "error_message": data["errorMessage"],
+                "updated_at": datetime.utcnow(),
+            },
+        )
+
+        await notify_payment_failure(data["supplierId"], data["errorMessage"])
+
+
+mpesa = MpesaClient(
+    config={
+        # ... your config
+    },
+    options={
+        "callbackOptions": {
+            "onB2BResult": on_b2b_result,
+        }
+    },
+)
+```
+
+## API Reference
+
+### B2B Request
+
+```python
+from typing import TypedDict, Literal, NotRequired
+
+B2BCommandID = Literal[
+    "BusinessPayBill",
+    "BusinessBuyGoods",
+    "DisburseFundsToBusiness",
+    "BusinessToBusinessTransfer",
+    "MerchantToMerchantTransfer",
+]
+
+class B2BRequest(TypedDict):
+    amount: float
+    partyB: str
+    commandID: B2BCommandID
+    senderIdentifierType: Literal["1", "2", "4"]
+    receiverIdentifierType: Literal["1", "2", "4"]
+    remarks: str
+    accountReference: str
+    resultUrl: NotRequired[str]
+    timeoutUrl: NotRequired[str]
+```
+
+#### Parameters
+
+| Parameter                | Type   | Required | Description                                                     |
+| ------------------------ | ------ | -------- | --------------------------------------------------------------- |
+| `amount`                 | number | Yes      | Amount to send in KES. Minimum: 1                               |
+| `partyB`                 | string | Yes      | Receiving business shortcode                                    |
+| `commandID`              | string | Yes      | Type of B2B transfer                                            |
+| `senderIdentifierType`   | string | Yes      | Sender account type: `1` (MSISDN), `2` (Till), `4` (Paybill)   |
+| `receiverIdentifierType` | string | Yes      | Receiver account type: `1` (MSISDN), `2` (Till), `4` (Paybill) |
+| `accountReference`       | string | Yes      | Reference for the transaction. Max 13 characters                |
+| `remarks`                | string | Yes      | Transaction remarks. Max 100 characters                         |
+| `resultUrl`              | string | No       | Override default result callback URL                            |
+| `timeoutUrl`             | string | No       | Override default timeout callback URL                           |
+
+### B2B Response
+
+```python
+class B2BResponse(TypedDict):
+    ConversationID: str
+    OriginatorConversationID: str
+    ResponseCode: str
+    ResponseDescription: str
+```
+
+#### Response Codes
+
+| Code           | Description               | Action                                    |
+| -------------- | ------------------------- | ----------------------------------------- |
+| `0`            | Success. Request accepted | Wait for callback                         |
+| `1`            | Rejected                  | Check error message                       |
+| `500.001.1001` | Invalid credentials       | Verify initiator name/security credential |
+
+### Callback Data Structure
+
+```python
+class B2BCallbackData(TypedDict):
+    isSuccess: bool
+    transactionId: NotRequired[str]
+    amount: NotRequired[float]
+    errorMessage: NotRequired[str]
+```
+
+## Payment Scenarios
+
+### Paybill to Paybill
+
+```python
+await mpesa.b2b({
+    "amount": 10000,
+    "partyB": "888888",
+    "commandID": "BusinessPayBill",
+    "senderIdentifierType": "4",
+    "receiverIdentifierType": "4",
+    "accountReference": "ACC-12345",
+    "remarks": "Monthly subscription",
+})
+```
+
+### Paybill to Till
+
+```python
+await mpesa.b2b({
+    "amount": 5000,
+    "partyB": "555555",
+    "commandID": "BusinessBuyGoods",
+    "senderIdentifierType": "4",
+    "receiverIdentifierType": "2",
+    "accountReference": "ORDER-789",
+    "remarks": "Purchase goods",
+})
+```
+
+### Utility Payment
+
+```python
+await mpesa.b2b({
+    "amount": 2500,
+    "partyB": "320320",
+    "commandID": "DisburseFundsToBusiness",
+    "senderIdentifierType": "4",
+    "receiverIdentifierType": "4",
+    "accountReference": "UTIL-456",
+    "remarks": "Utility payment",
+})
+```
+
+## Best Practices
+
+### 1. Store Transaction References
+
+Always store conversation IDs and account references:
+
+```python
+response = await mpesa.b2b({ ... })
+
+await db.payments.create(
+    data={
+        "conversation_id": response["ConversationID"],
+        "originator_conversation_id": response["OriginatorConversationID"],
+        "account_reference": account_reference,
+        "status": "PENDING",
+    }
+)
+```
+
+### 2. Validate Business Accounts
+
+Verify recipient business details before payment:
+
+```python
+async def validate_business_account(paybill_number: str):
+    business = await db.businesses.find_first(
+        where={"paybill_number": paybill_number}
+    )
+
+    if not business or not business.verified:
+        raise Exception("Invalid business account")
+
+    return business
+```
+
+### 3. Implement Approval Workflow
+
+Add multi-level approval for B2B payments:
+
+```python
+async def initiate_b2b_payment(request: B2BPaymentRequest):
+    if request["amount"] > 50000:
+        await create_approval_request({
+            "type": "B2B",
+            "amount": request["amount"],
+            "recipient": request["partyB"],
+            "required_approvers": 2,
+        })
+        return {"status": "pending_approval"}
+
+    return await process_b2b_payment(request)
+```
+
+### 4. Handle Reconciliation
+
+Track payments for accounting reconciliation:
+
+```python
+async def on_b2b_result(data):
+    if data["isSuccess"]:
+        await db.reconciliation.create(
+            data={
+                "transaction_id": data["transactionId"],
+                "amount": data["amount"],
+                "type": "B2B",
+                "status": "completed",
+                "reconciled": False,
+            }
+        )
+```
+
+### 5. Monitor Failed Transactions
+
+Track and retry failed B2B payments:
+
+```python
+async def retry_failed_payments():
+    failed = await db.payments.find_many(
+        where={
+            "status": "failed",
+            "retry_count": {"lt": 3},
+        }
+    )
+
+    for payment in failed:
+        try:
+            await process_b2b_payment(payment)
+            await db.payments.update(
+                where={"id": payment.id},
+                data={"retry_count": payment.retry_count + 1},
+            )
+        except Exception as error:
+            print(f"Retry failed for payment {payment.id}")
+```
+
+## Troubleshooting
+
+### "Invalid Initiator"
+
+**Cause**: Incorrect initiator name or security credential
+
+**Solution**:
+
+```python
+# Verify credentials in M-Pesa configuration
+mpesa = MpesaClient(
+    config={
+        "initiatorName": "CORRECT_INITIATOR_NAME",
+        "securityCredential": "CORRECT_SECURITY_CREDENTIAL",
+        # ... other config
+    }
+)
+```
+
+### "Invalid ShortCode"
+
+**Cause**: PartyB shortcode is incorrect or not registered
+
+**Solution**:
+
+```python
+import re
+
+def is_valid_shortcode(shortcode: str) -> bool:
+    return bool(re.match(r"^\d{6,7}$", shortcode))
+
+
+# Verify with supplier database
+supplier = await db.suppliers.find_first(
+    where={"paybill_number": party_b}
+)
+```
+
+### "Insufficient Balance"
+
+**Cause**: Business account has insufficient funds
+
+**Solution**:
+
+```python
+balance = await mpesa.account_balance()
+
+if balance["availableBalance"] < amount:
+    raise Exception("Insufficient balance for B2B transfer")
+```
+
+### Callback Not Received
+
+**Causes**:
+
+1. Result URL not publicly accessible
+2. Firewall blocking Safaricom IPs
+3. Route not properly configured
+
+**Solutions**:
+
+```bash
+# 1. Use ngrok for local development
+ngrok http 8000
+
+# 2. Verify routes exist
+# /api/mpesa/b2b-result
+# /api/mpesa/b2b-timeout
+
+# 3. Allow Safaricom IPs
+# 196.201.214.200, 196.201.214.206, etc.
+```
+
+### "Transaction Failed"
+
+**Cause**: Receiver account not configured for B2B
+
+**Solution**:
+
+```python
+# Ensure receiver has enabled B2B on their account
+# Contact receiver to verify B2B settings
+# Use correct identifier types for the transaction
+```
+
+## Security Considerations
+
+### 1. Validate Callback IP
+
+Always validate callbacks are from Safaricom:
+
+```python
+mpesa = MpesaClient(
+    config={ ... },
+    options={
+        "callbackOptions": {
+            "validateIp": True,
+        }
+    },
+)
+```
+
+### 2. Implement Transaction Limits
+
+Set maximum transaction amounts:
+
+```python
+MAX_B2B_AMOUNT = 1_000_000
+
+async def process_b2b_payment(request: B2BPaymentRequest):
+    if request["amount"] > MAX_B2B_AMOUNT:
+        raise Exception(f"Amount exceeds maximum limit of {MAX_B2B_AMOUNT}")
+
+    return await mpesa.b2b(request)
+```
+
+### 3. Audit Trail
+
+Maintain comprehensive audit logs:
+
+```python
+from datetime import datetime
+
+await db.audit_logs.create(
+    data={
+        "action": "B2B_PAYMENT",
+        "user_id": user_id,
+        "amount": amount,
+        "recipient": party_b,
+        "status": "initiated",
+        "timestamp": datetime.utcnow(),
+    }
+)
+```
+
+### 4. Duplicate Prevention
+
+Prevent duplicate payments:
+
+```python
+async def is_duplicate_payment(invoice_id: str, amount: float) -> bool:
+    existing = await db.payments.find_first(
+        where={
+            "invoice_id": invoice_id,
+            "amount": amount,
+            "status": {"in": ["pending", "completed"]},
+        }
+    )
+    return existing is not None
+```
+
+### 5. Rate Limiting
+
+Protect against abuse:
+
+```python
+mpesa = MpesaClient(
+    config={ ... },
+    options={
+        "rateLimitOptions": {
+            "enabled": True,
+            "maxRequests": 30,
+            "windowMs": 60000,
+        }
+    },
+)
+```
+
+## Batch Processing
+
+Process multiple B2B payments efficiently:
+
+```python
+import asyncio
+from typing import List
+
+async def process_batch_payments(payments: List[B2BPaymentRequest]):
+    results = []
+
+    for payment in payments:
+        try:
+            result = await mpesa.b2b(payment)
+            results.append({"success": True, "data": result})
+            await asyncio.sleep(1)
+        except Exception as error:
+            results.append({"success": False, "error": str(error)})
+
+    return results
+```

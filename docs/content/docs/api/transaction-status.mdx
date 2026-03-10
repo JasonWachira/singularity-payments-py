@@ -1,0 +1,899 @@
+---
+title: Transaction Status
+description: Query the status of any M-Pesa transaction using Transaction ID
+---
+
+import { Tab, Tabs } from "fumadocs-ui/components/tabs";
+
+## Overview
+
+Transaction Status allows you to query the current status of any M-Pesa transaction using its Transaction ID. This is useful for verifying B2C, B2B, reversals, or any other M-Pesa transaction that didn't complete as expected or when you need to confirm transaction details.
+
+## Where to Get the Transaction ID
+
+The Transaction ID comes from the **callback** of the original transaction, NOT from the initial response. Here's how:
+
+### From B2C Callback
+
+```python
+async def on_b2c_result(data):
+    if data["isSuccess"]:
+        transaction_id = data["transactionId"]
+
+        # Store this for future status queries
+        await db.b2c_transactions.update(
+            where={"conversation_id": data["conversationId"]},
+            data={
+                "mpesa_transaction_id": transaction_id,
+                "status": "completed",
+            },
+        )
+```
+
+### From B2B Callback
+
+```python
+async def on_b2b_result(data):
+    if data["isSuccess"]:
+        transaction_id = data["transactionId"]
+
+        # Store this for future status queries
+        await db.b2b_transactions.update(
+            where={"conversation_id": data["conversationId"]},
+            data={
+                "mpesa_transaction_id": transaction_id,
+                "status": "completed",
+            },
+        )
+```
+
+### Important Notes
+
+- The initial response `ConversationID` is NOT the transaction ID
+- Transaction ID is only available after M-Pesa processes the payment
+- Always store the transaction ID from the callback for future queries
+- If you don't have the transaction ID, you cannot use this API
+
+## How It Works
+
+1. **Initiate Query**: Your application sends a transaction status request with the Transaction ID
+2. **M-Pesa Processes**: M-Pesa looks up the transaction in their system
+3. **Receive Callback**: M-Pesa sends the transaction details to your result URL
+4. **Process Result**: Your application processes the transaction information
+
+## Use Cases
+
+- Confirm reversal completion
+- Investigate failed transactions
+- Audit and reconciliation purposes
+- Customer support inquiries
+
+## Basic Usage
+
+### Server-Side
+
+```python
+response = await mpesa.transactionStatus({
+    "transactionID": "PGK1234567",
+    "remarks": "Checking transaction status",
+    "resultUrl": "https://yourdomain.ngrok.com/status-result",
+    "timeoutUrl": "https://yourdomain.ngrok.com/status-timeout",
+})
+```
+
+### Client-Side
+
+```python
+response = await mpesa_client.transactionStatus({
+    "transactionID": "PGK1234567",
+    "remarks": "Checking transaction status",
+    "resultUrl": "https://yourdomain.ngrok.com/status-result",
+    "timeoutUrl": "https://yourdomain.ngrok.com/status-timeout",
+})
+```
+
+The `resultUrl` and `timeoutUrl` are required fields. They default to the URLs in the config, but if you are doing more than one type of M-Pesa transaction in your app, you will have different endpoints to handle each transaction.
+
+#### If you are only doing transaction status queries
+
+You can update your env to this:
+
+```
+MPESA_RESULT_URL=https://yourdomain.com/api/mpesa/status-result
+MPESA_TIMEOUT_URL=https://yourdomain.com/api/mpesa/status-timeout
+```
+
+The response will look like this if successful:
+
+```json
+{
+  "ConversationID": "AG_20251231_00004e9b3e3e3e3e3e3e",
+  "OriginatorConversationID": "9e2d-4d13-b15f-cbf9a0b7e00f10096",
+  "ResponseCode": "0",
+  "ResponseDescription": "Accept the service request successfully."
+}
+```
+
+## Real-World Example
+
+In a real application, you might want to check transaction status when callbacks are delayed or missing:
+
+```python
+from typing import TypedDict
+from datetime import datetime
+
+from app.db import db
+from app.lib.mpesa import mpesa
+
+
+class StatusCheckRequest(TypedDict):
+    transactionId: str
+    reason: str
+
+
+async def check_transaction_status(request: StatusCheckRequest):
+    transaction_id = request["transactionId"]
+    reason = request["reason"]
+
+    try:
+        # Verify transaction exists in local database
+        existing_transaction = await db.transactions.find_unique(
+            where={"mpesa_transaction_id": transaction_id}
+        )
+
+        if not existing_transaction:
+            raise Exception("Transaction not found in local database")
+
+        # Query M-Pesa for transaction status
+        response = await mpesa.transactionStatus({
+            "transactionID": transaction_id,
+            "remarks": reason or "Status verification",
+            "occasion": "Transaction audit",
+        })
+
+        # Record the status check
+        await db.status_checks.create(
+            data={
+                "conversation_id": response["ConversationID"],
+                "originator_conversation_id": response["OriginatorConversationID"],
+                "transaction_id": transaction_id,
+                "local_transaction_id": existing_transaction.id,
+                "reason": reason,
+                "status": "pending",
+                "created_at": datetime.utcnow(),
+            }
+        )
+
+        return {
+            "success": True,
+            "conversationId": response["ConversationID"],
+            "message": response["ResponseDescription"],
+        }
+
+    except Exception as error:
+        print("Status check failed:", error)
+        raise
+```
+
+### Complete Flow: From B2C Payment to Status Check
+
+Here's the complete flow showing where the transaction ID comes from:
+
+```python
+from datetime import datetime
+from app.db import db
+from app.lib.mpesa import mpesa
+
+
+# 1. Initiate B2C payment
+async def process_b2c_payment(amount: float, phone_number: str):
+    response = await mpesa.b2c({
+        "amount": amount,
+        "phoneNumber": phone_number,
+        "commandID": "BusinessPayment",
+        "remarks": "Payment to customer",
+    })
+
+    # Save with ConversationID (not transaction ID yet)
+    await db.b2c_transactions.create(
+        data={
+            "conversation_id": response["ConversationID"],
+            "status": "pending",
+            "amount": amount,
+            "phone_number": phone_number,
+        }
+    )
+
+
+# 2. Handle callback to get transaction ID
+async def on_b2c_result(data):
+    if data["isSuccess"]:
+        # NOW we have the transaction ID
+        await db.b2c_transactions.update(
+            where={"conversation_id": data["conversationId"]},
+            data={
+                "mpesa_transaction_id": data["transactionId"],  # Save this!
+                "status": "completed",
+            },
+        )
+
+
+# 3. Later, check transaction status
+async def check_if_payment_went_through(conversation_id: str):
+    transaction = await db.b2c_transactions.find_unique(
+        where={"conversation_id": conversation_id}
+    )
+
+    if not transaction.mpesa_transaction_id:
+        raise Exception("Transaction ID not yet available. Wait for callback.")
+
+    # Now we can query the status
+    return await mpesa.transactionStatus({
+        "transactionID": transaction.mpesa_transaction_id,
+        "remarks": "Verifying payment status",
+    })
+```
+
+### Automated Status Check for Stuck Transactions
+
+```python
+from datetime import datetime, timedelta
+
+async def check_stuck_transactions():
+    five_minutes_ago = datetime.utcnow() - timedelta(minutes=5)
+
+    # Find transactions that are still pending after 5 minutes
+    stuck_transactions = await db.transactions.find_many(
+        where={
+            "status": "pending",
+            "created_at": {"lt": five_minutes_ago},
+        }
+    )
+
+    for transaction in stuck_transactions:
+        try:
+            await mpesa.transactionStatus({
+                "transactionID": transaction.mpesa_transaction_id,
+                "remarks": "Automated status check for stuck transaction",
+            })
+
+            # Update check attempts
+            await db.transactions.update(
+                where={"id": transaction.id},
+                data={
+                    "status_check_attempts": transaction.status_check_attempts + 1,
+                    "last_status_check": datetime.utcnow(),
+                },
+            )
+
+        except Exception as error:
+            print(f"Failed to check status for transaction {transaction.id}:", error)
+```
+
+### Handling Transaction Status Callbacks
+
+```python
+async def on_transaction_status_result(data):
+    if data["isSuccess"]:
+        print("Transaction Status Retrieved:", {
+            "receiptNo": data["receiptNo"],
+            "amount": data["amount"],
+            "completedTime": data["completedTime"],
+            "originatorConversationId": data["originatorConversationId"],
+        })
+
+        # Update the status check record
+        await db.status_checks.update(
+            where={"originator_conversation_id": data["originatorConversationId"]},
+            data={
+                "status": "completed",
+                "receipt_no": data["receiptNo"],
+                "amount": data["amount"],
+                "completed_time": data["completedTime"],
+                "updated_at": datetime.utcnow(),
+            },
+        )
+
+        # Update the original transaction
+        status_check = await db.status_checks.find_unique(
+            where={"originator_conversation_id": data["originatorConversationId"]}
+        )
+
+        if status_check:
+            await db.transactions.update(
+                where={"id": status_check.local_transaction_id},
+                data={
+                    "status": "completed",
+                    "mpesa_receipt_number": data["receiptNo"],
+                    "actual_amount": data["amount"],
+                    "completed_at": datetime.strptime(data["completedTime"], "%Y%m%d%H%M%S"),
+                    "updated_at": datetime.utcnow(),
+                },
+            )
+
+    else:
+        print("Transaction Status Query Failed:", {
+            "errorMessage": data["errorMessage"],
+        })
+
+        await db.status_checks.update(
+            where={"originator_conversation_id": data["originatorConversationId"]},
+            data={
+                "status": "failed",
+                "error_message": data["errorMessage"],
+                "updated_at": datetime.utcnow(),
+            },
+        )
+```
+
+## API Reference
+
+### Transaction Status Request
+
+```python
+from typing import TypedDict, Literal, NotRequired
+
+class GeneralTransactionStatusRequest(TypedDict):
+    transactionID: str
+    partyA: NotRequired[str]
+    identifierType: NotRequired[Literal["1", "2", "4"]]
+    remarks: NotRequired[str]
+    occasion: NotRequired[str]
+    resultUrl: NotRequired[str]
+    timeoutUrl: NotRequired[str]
+```
+
+#### Parameters
+
+| Parameter        | Type   | Required | Description                                                                            |
+| ---------------- | ------ | -------- | -------------------------------------------------------------------------------------- |
+| `transactionID`  | string | Yes      | M-Pesa transaction ID to query (e.g., PGK1234567)                                      |
+| `partyA`         | string | No       | Organization receiving the transaction. Defaults to your shortcode                     |
+| `identifierType` | string | No       | Type of organization: `1` (MSISDN), `2` (Till Number), `4` (Paybill). Defaults to `4` |
+| `remarks`        | string | No       | Comments about the query. Defaults to "Transaction status query"                       |
+| `occasion`       | string | No       | Optional additional information                                                        |
+| `resultUrl`      | string | No       | Override the default result callback URL                                               |
+| `timeoutUrl`     | string | No       | Override the default timeout callback URL                                              |
+
+#### Identifier Types
+
+| Code | Description | When to Use                              |
+| ---- | ----------- | ---------------------------------------- |
+| `1`  | MSISDN      | Querying transactions for a phone number |
+| `2`  | Till Number | Querying Buy Goods transactions          |
+| `4`  | Paybill     | Querying Paybill transactions (default)  |
+
+### Transaction Status Response
+
+```python
+class GeneralTransactionStatusResponse(TypedDict):
+    ConversationID: str
+    OriginatorConversationID: str
+    ResponseCode: str
+    ResponseDescription: str
+```
+
+#### Response Codes
+
+| Code           | Description               | Action                                     |
+| -------------- | ------------------------- | ------------------------------------------ |
+| `0`            | Success. Request accepted | Wait for callback with transaction details |
+| `1`            | Rejected                  | Check error message and retry              |
+| `500.001.1001` | Invalid credentials       | Verify initiator name/security credential  |
+| `400.008.02`   | Invalid transaction ID    | Verify the transaction ID is correct       |
+
+## Handling Callbacks
+
+### Process Callbacks in Your Application
+
+```python
+import os
+from datetime import datetime
+from singularity_payments import MpesaClient
+from app.db import db
+
+
+async def on_transaction_status_result(data):
+    if data["isSuccess"]:
+        print("Transaction found:", {
+            "receiptNo": data["receiptNo"],
+            "amount": data["amount"],
+            "completedTime": data["completedTime"],
+            "originatorConversationId": data["originatorConversationId"],
+        })
+
+        # Update your database
+        await db.transaction_status_queries.update(
+            where={"originator_conversation_id": data["originatorConversationId"]},
+            data={
+                "status": "completed",
+                "receipt_no": data["receiptNo"],
+                "amount": data["amount"],
+                "completed_time": datetime.strptime(data["completedTime"], "%Y%m%d%H%M%S"),
+            },
+        )
+
+        # Find and update the original transaction
+        original_transaction = await db.transactions.find_first(
+            where={"mpesa_transaction_id": data["receiptNo"]}
+        )
+
+        if original_transaction:
+            await db.transactions.update(
+                where={"id": original_transaction.id},
+                data={
+                    "status": "completed",
+                    "verified_at": datetime.utcnow(),
+                },
+            )
+
+    else:
+        print("Transaction not found or error:", {
+            "errorMessage": data["errorMessage"],
+        })
+
+        await db.transaction_status_queries.update(
+            where={"originator_conversation_id": data["originatorConversationId"]},
+            data={
+                "status": "failed",
+                "error_message": data["errorMessage"],
+            },
+        )
+
+
+mpesa = MpesaClient(
+    config={
+        # ... your config
+    },
+    options={
+        "callbackOptions": {
+            "onTransactionStatusResult": on_transaction_status_result,
+            "validateIp": True,
+        }
+    },
+)
+```
+
+### Callback Data Structure
+
+```python
+class TransactionStatusCallbackData(TypedDict):
+    isSuccess: bool
+    receiptNo: NotRequired[str]
+    amount: NotRequired[float]
+    completedTime: NotRequired[str]
+    originatorConversationId: NotRequired[str]
+    errorMessage: NotRequired[str]
+```
+
+## Best Practices
+
+### 1. Store Status Query Metadata
+
+Always track your status queries to avoid redundant checks:
+
+```python
+response = await mpesa.transactionStatus({
+    "transactionID": "PGK1234567",
+    "remarks": "Status check",
+})
+
+# Track the query
+await db.status_queries.create(
+    data={
+        "conversation_id": response["ConversationID"],
+        "originator_conversation_id": response["OriginatorConversationID"],
+        "transaction_id": "PGK1234567",
+        "status": "PENDING",
+        "queried_at": datetime.utcnow(),
+    }
+)
+```
+
+### 2. Implement Query Rate Limiting
+
+Don't query the same transaction too frequently:
+
+```python
+from datetime import datetime, timedelta
+
+async def can_query_transaction(transaction_id: str) -> bool:
+    recent_query = await db.status_queries.find_first(
+        where={
+            "transaction_id": transaction_id,
+            "queried_at": {
+                "gte": datetime.utcnow() - timedelta(minutes=2),
+            },
+        }
+    )
+    return recent_query is None
+
+
+async def safe_transaction_status_check(transaction_id: str):
+    if not await can_query_transaction(transaction_id):
+        raise Exception("Transaction queried too recently. Please wait 2 minutes.")
+
+    return await mpesa.transactionStatus({
+        "transactionID": transaction_id,
+        "remarks": "Status check",
+    })
+```
+
+### 3. Use for Reconciliation
+
+Schedule regular reconciliation checks for pending transactions:
+
+```python
+from datetime import datetime, timedelta
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+
+scheduler = AsyncIOScheduler()
+
+
+async def reconciliation_job():
+    now = datetime.utcnow()
+
+    pending_transactions = await db.transactions.find_many(
+        where={
+            "status": "PENDING",
+            "created_at": {
+                # Older than 10 minutes but less than 24 hours
+                "gte": now - timedelta(hours=24),
+                "lte": now - timedelta(minutes=10),
+            },
+        }
+    )
+
+    for transaction in pending_transactions:
+        try:
+            await mpesa.transactionStatus({
+                "transactionID": transaction.mpesa_transaction_id,
+                "remarks": "Scheduled reconciliation check",
+            })
+        except Exception as error:
+            print(f"Reconciliation failed for {transaction.id}:", error)
+
+
+# Run every 30 minutes
+scheduler.add_job(reconciliation_job, "interval", minutes=30)
+scheduler.start()
+```
+
+### 4. Handle Transaction Not Found
+
+Not all transaction IDs will be found in M-Pesa's system:
+
+```python
+async def on_transaction_status_result(data):
+    if not data["isSuccess"]:
+        if data.get("errorMessage") and "not found" in data["errorMessage"]:
+            # Transaction doesn't exist in M-Pesa
+            await db.transactions.update(
+                where={"mpesa_transaction_id": transaction_id},
+                data={
+                    "status": "NOT_FOUND",
+                    "notes": "Transaction not found in M-Pesa system",
+                },
+            )
+
+            # Notify support team
+            await notify_support({
+                "type": "transaction_not_found",
+                "transactionId": transaction_id,
+            })
+```
+
+### 5. Audit Trail
+
+Maintain a complete audit trail of all status checks:
+
+```python
+from datetime import datetime
+
+async def audit_transaction_status_check(
+    transaction_id: str,
+    user_id: str,
+    reason: str,
+    ip_address: str,
+):
+    # Log the status check attempt
+    await db.audit_logs.create(
+        data={
+            "action": "TRANSACTION_STATUS_CHECK",
+            "user_id": user_id,
+            "transaction_id": transaction_id,
+            "reason": reason,
+            "timestamp": datetime.utcnow(),
+            "ip_address": ip_address,
+        }
+    )
+
+    return await mpesa.transactionStatus({
+        "transactionID": transaction_id,
+        "remarks": reason,
+    })
+```
+
+## Common Scenarios
+
+### Scenario 1: Verify B2C Payment
+
+```python
+async def verify_b2c_payment(b2c_transaction_id: str):
+    b2c_record = await db.b2c_transactions.find_unique(
+        where={"id": b2c_transaction_id}
+    )
+
+    if not b2c_record.mpesa_transaction_id:
+        raise Exception("No M-Pesa transaction ID available yet")
+
+    return await mpesa.transactionStatus({
+        "transactionID": b2c_record.mpesa_transaction_id,
+        "remarks": "Verifying B2C payment completion",
+    })
+```
+
+### Scenario 2: Customer Support Query
+
+```python
+async def handle_customer_inquiry(customer_id: str, mpesa_code: str):
+    # Verify the transaction belongs to this customer
+    customer_transaction = await db.transactions.find_first(
+        where={
+            "customer_id": customer_id,
+            "mpesa_transaction_id": mpesa_code,
+        }
+    )
+
+    if not customer_transaction:
+        raise Exception("Transaction not found for this customer")
+
+    return await mpesa.transactionStatus({
+        "transactionID": mpesa_code,
+        "remarks": f"Customer support inquiry for customer {customer_id}",
+    })
+```
+
+### Scenario 3: Batch Status Check
+
+```python
+import asyncio
+from typing import List
+
+async def batch_status_check(transaction_ids: List[str]):
+    results = []
+
+    for transaction_id in transaction_ids:
+        try:
+            response = await mpesa.transactionStatus({
+                "transactionID": transaction_id,
+                "remarks": "Batch reconciliation",
+            })
+
+            results.append({
+                "transactionId": transaction_id,
+                "success": True,
+                "conversationId": response["ConversationID"],
+            })
+
+            # Rate limiting: wait 1 second between requests
+            await asyncio.sleep(1)
+
+        except Exception as error:
+            results.append({
+                "transactionId": transaction_id,
+                "success": False,
+                "error": str(error),
+            })
+
+    return results
+```
+
+## Troubleshooting
+
+### "Invalid Initiator"
+
+**Cause**: Incorrect initiator name or security credential
+
+**Solution**:
+
+```bash
+# Verify your environment variables
+echo $MPESA_INITIATOR_NAME
+echo $MPESA_SECURITY_CREDENTIAL
+```
+
+Verify these match your M-Pesa portal configuration exactly.
+
+### "Transaction Not Found"
+
+**Cause**: Transaction ID doesn't exist in M-Pesa system or is too old
+
+**Solution**:
+
+- Verify the transaction ID is correct (check for typos)
+- Check if the transaction is very old (M-Pesa may archive old transactions)
+- Ensure the transaction was actually initiated successfully
+
+### "Invalid Transaction ID"
+
+**Cause**: Transaction ID format is incorrect
+
+**Solution**: Transaction IDs from M-Pesa typically follow the format `PGK1234567`. Ensure you're using the correct transaction ID format from the callback.
+
+### Callback Not Received
+
+**Causes**:
+
+1. Result URL not publicly accessible
+2. Firewall blocking Safaricom IPs
+3. Route not properly configured
+
+**Solutions**:
+
+```bash
+# Use ngrok for local testing
+ngrok http 8000
+```
+
+### "Request Cancelled"
+
+**Cause**: M-Pesa couldn't process the request
+
+**Solution**:
+
+- Check if your business account is active
+- Verify you have the correct permissions for transaction status queries
+- Ensure your credentials are current
+
+## Security Considerations
+
+### 1. Protect Transaction IDs
+
+Transaction IDs can be sensitive. Don't expose them unnecessarily:
+
+```python
+from fastapi import Depends, HTTPException
+from app.auth import get_current_user
+
+@app.get("/api/transaction-status/{transaction_db_id}")
+async def get_transaction_status(
+    transaction_db_id: str,
+    user=Depends(get_current_user),
+):
+    # Verify user owns this transaction
+    transaction = await db.transactions.find_first(
+        where={
+            "id": transaction_db_id,
+            "user_id": user.id,
+        }
+    )
+
+    if not transaction:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+
+    status = await mpesa.transactionStatus({
+        "transactionID": transaction.mpesa_transaction_id,
+        "remarks": "User-initiated status check",
+    })
+
+    return {"status": status}
+```
+
+### 2. Rate Limit Status Queries
+
+Prevent abuse by limiting status check frequency:
+
+```python
+mpesa = MpesaClient(
+    config={ ... },
+    options={
+        "rateLimitOptions": {
+            "enabled": True,
+            "maxRequests": 20,
+            "windowMs": 60000,  # 20 requests per minute
+        }
+    },
+)
+```
+
+### 3. Validate Callback IPs
+
+Always validate that callbacks are from Safaricom:
+
+```python
+options={
+    "callbackOptions": {
+        "validateIp": True,  # Default: True
+    }
+}
+```
+
+### 4. Log All Status Queries
+
+Maintain security audit logs:
+
+```python
+from datetime import datetime
+
+async def logged_transaction_status(
+    transaction_id: str,
+    user_id: str,
+    ip_address: str,
+):
+    await db.security_logs.create(
+        data={
+            "action": "TRANSACTION_STATUS_QUERY",
+            "user_id": user_id,
+            "transaction_id": transaction_id,
+            "timestamp": datetime.utcnow(),
+            "ip_address": ip_address,
+        }
+    )
+
+    return await mpesa.transactionStatus({
+        "transactionID": transaction_id,
+        "remarks": "Status check",
+    })
+```
+
+## Performance Optimization
+
+### 1. Cache Recent Queries
+
+Avoid duplicate queries within a short time window:
+
+```python
+import json
+from redis.asyncio import Redis
+
+redis = Redis()
+
+async def cached_transaction_status(transaction_id: str):
+    cache_key = f"tx_status:{transaction_id}"
+    cached = await redis.get(cache_key)
+
+    if cached:
+        return json.loads(cached)
+
+    result = await mpesa.transactionStatus({
+        "transactionID": transaction_id,
+        "remarks": "Status check",
+    })
+
+    # Cache for 2 minutes
+    await redis.setex(cache_key, 120, json.dumps(result))
+
+    return result
+```
+
+### 2. Batch Processing
+
+Process multiple status checks efficiently:
+
+```python
+import asyncio
+from typing import List
+
+async def batch_process_status_checks(transaction_ids: List[str]):
+    BATCH_SIZE = 5
+    DELAY_SECONDS = 2
+
+    for i in range(0, len(transaction_ids), BATCH_SIZE):
+        batch = transaction_ids[i:i + BATCH_SIZE]
+
+        async def check(tid):
+            try:
+                return await mpesa.transactionStatus({
+                    "transactionID": tid,
+                    "remarks": "Batch processing",
+                })
+            except Exception as err:
+                print(f"Failed for {tid}:", err)
+
+        await asyncio.gather(*[check(tid) for tid in batch])
+
+        # Wait before next batch
+        if i + BATCH_SIZE < len(transaction_ids):
+            await asyncio.sleep(DELAY_SECONDS)
+```

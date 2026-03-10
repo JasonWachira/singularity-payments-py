@@ -5,7 +5,10 @@ Summary: M-Pesa SDK
 Requires-Python: >=3.9
 Description-Content-Type: text/markdown
 Requires-Dist: requests
+Requires-Dist: aiohttp
 Requires-Dist: python-dotenv
+Provides-Extra: flask
+Requires-Dist: flask>=3.0; extra == "flask"
 Provides-Extra: django
 Requires-Dist: Django>=4.2; extra == "django"
 Provides-Extra: fastapi

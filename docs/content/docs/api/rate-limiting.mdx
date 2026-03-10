@@ -1,0 +1,387 @@
+---
+title: Rate Limiting
+description: Protect your M-Pesa integration with built-in rate limiting
+---
+
+## Overview
+
+The SDK includes built-in rate limiting to protect your application from excessive API calls and comply with M-Pesa's API usage policies. Rate limiting prevents your application from exceeding API quotas and protects you against malicious users who may attempt to exploit your integration and prevent legitimate users from being able to pay.
+
+## How It Works
+
+The rate limiter tracks API requests per key within a time window. When the limit is exceeded, the SDK throws a rate limit error, preventing the request from being sent to M-Pesa.
+
+## Configuration
+
+### Basic Setup
+
+Rate limiting is enabled by default with sensible defaults:
+
+```python
+import os
+from singularity_payments import MpesaClient
+
+mpesa = MpesaClient(
+    config={
+        "consumerKey": os.environ["MPESA_CONSUMER_KEY"],
+        "consumerSecret": os.environ["MPESA_CONSUMER_SECRET"],
+        "shortcode": os.environ["MPESA_SHORTCODE"],
+        "passkey": os.environ["MPESA_PASSKEY"],
+        "environment": "sandbox",
+        "callbackUrl": "https://yourdomain.com/api/mpesa/callback",
+    },
+    options={
+        "rateLimitOptions": {
+            "enabled": True,
+            "maxRequests": 100,
+            "windowMs": 60000,
+        }
+    },
+)
+```
+
+### Disable Rate Limiting
+
+You can disable rate limiting if needed:
+
+```python
+mpesa = MpesaClient(
+    config={ ... },
+    options={
+        "rateLimitOptions": {
+            "enabled": False,
+        }
+    },
+)
+```
+
+### Custom Limits
+
+Adjust limits based on your needs:
+
+```python
+mpesa = MpesaClient(
+    config={ ... },
+    options={
+        "rateLimitOptions": {
+            "enabled": True,
+            "maxRequests": 50,
+            "windowMs": 30000,
+        }
+    },
+)
+```
+
+## Rate Limit Keys
+
+The SDK automatically generates rate limit keys based on the operation:
+
+| Operation          | Rate Limit Key               | Example                     |
+| ------------------ | ---------------------------- | --------------------------- |
+| STK Push           | `stk:{phoneNumber}`          | `stk:254712345678`          |
+| STK Query          | `query:{CheckoutRequestID}`  | `query:ws_CO_191220191020`  |
+| B2C                | `b2c:{phoneNumber}`          | `b2c:254712345678`          |
+| B2B                | `b2b:{partyB}`               | `b2b:600000`                |
+| Account Balance    | `balance`                    | `balance`                   |
+| Transaction Status | `status:{transactionID}`     | `status:QLK41H6CSQ`         |
+| Reversal           | `reversal:{transactionID}`   | `reversal:QLK41H6CSQ`       |
+| Generate QR        | `qr:{refNo}`                 | `qr:INV001`                 |
+| C2B Register       | `c2b:register`               | `c2b:register`              |
+| C2B Simulate       | `c2b:simulate:{phoneNumber}` | `c2b:simulate:254712345678` |
+
+## Redis-Based Rate Limiting
+
+For production environments with multiple servers, use Redis for distributed rate limiting:
+
+```python
+import os
+from singularity_payments import MpesaClient
+from redis.asyncio import Redis
+
+redis = Redis(
+    host=os.environ["REDIS_HOST"],
+    port=int(os.environ["REDIS_PORT"]),
+    password=os.environ["REDIS_PASSWORD"],
+)
+
+mpesa = MpesaClient(
+    config={ ... },
+    options={
+        "rateLimitOptions": {
+            "enabled": True,
+            "maxRequests": 100,
+            "windowMs": 60000,
+            "redis": redis,
+        }
+    },
+)
+```
+
+### Redis Configuration
+
+The Redis instance must implement the following interface:
+
+```python
+from typing import Protocol, Optional
+
+class RedisLike(Protocol):
+    async def get(self, key: str) -> Optional[str]: ...
+    async def set(self, key: str, value: str, ex: int) -> None: ...
+    async def incr(self, key: str) -> int: ...
+    async def expire(self, key: str, seconds: int) -> None: ...
+```
+
+Compatible Redis clients:
+
+- `redis-py` (`redis.asyncio`)
+- `aioredis`
+- `upstash-redis`
+
+### Example with Upstash
+
+```python
+import os
+from upstash_redis.asyncio import Redis
+
+redis = Redis(
+    url=os.environ["UPSTASH_REDIS_REST_URL"],
+    token=os.environ["UPSTASH_REDIS_REST_TOKEN"],
+)
+
+mpesa = MpesaClient(
+    config={ ... },
+    options={
+        "rateLimitOptions": {
+            "enabled": True,
+            "maxRequests": 100,
+            "windowMs": 60000,
+            "redis": redis,
+        }
+    },
+)
+```
+
+## Handling Rate Limit Errors
+
+When the rate limit is exceeded, the SDK raises an exception:
+
+```python
+from singularity_payments.errors import MpesaRateLimitError
+
+try:
+    response = await mpesa.stkPush({
+        "amount": 100,
+        "phoneNumber": "254712345678",
+        "accountReference": "INV-001",
+        "transactionDesc": "Payment",
+    })
+except MpesaRateLimitError:
+    print("Too many requests, please try again later")
+    return {
+        "error": "Rate limit exceeded",
+        "retryAfter": 60,
+    }
+except Exception as error:
+    raise
+```
+
+
+
+## Best Practices
+
+### Per-User Rate Limiting
+
+Implement per-user rate limiting in your application:
+
+```python
+from datetime import datetime
+
+async def initiate_payment(user_id: str, phone_number: str, amount: float):
+    user_key = f"user:{user_id}:payments"
+    usage = mpesa.get_rate_limit_usage(user_key)
+
+    if usage and usage["count"] >= 5:
+        reset_in = max(0, (usage["resetAt"] - datetime.utcnow().timestamp()) )
+        raise Exception(f"Rate limit exceeded. Try again in {int(reset_in)} seconds")
+
+    return await mpesa.stkPush({
+        "amount": amount,
+        "phoneNumber": phone_number,
+        "accountReference": f"USER-{user_id}",
+        "transactionDesc": "Payment",
+    })
+```
+
+### Graceful Degradation
+
+Implement fallback behavior when rate limits are hit:
+
+```python
+from singularity_payments.errors import MpesaRateLimitError
+
+async def process_payment(data: dict):
+    try:
+        return await mpesa.stkPush(data)
+    except MpesaRateLimitError:
+        await queue_payment(data)
+        return {
+            "queued": True,
+            "message": "Payment queued for processing",
+        }
+```
+
+### Progressive Rate Limiting
+
+Adjust limits based on user behavior:
+
+```python
+def get_rate_limit_for_user(user_id: str) -> int:
+    user_tier = get_user_tier(user_id)
+
+    limits = {
+        "premium": 200,
+        "standard": 100,
+        "free": 50,
+    }
+
+    return limits.get(user_tier, 50)
+
+
+mpesa = MpesaClient(
+    config={ ... },
+    options={
+        "rateLimitOptions": {
+            "enabled": True,
+            "maxRequests": get_rate_limit_for_user(current_user_id),
+            "windowMs": 60000,
+        }
+    },
+)
+```
+
+### Cleanup
+
+When using in-memory rate limiting, clean up resources on shutdown:
+
+```python
+import signal
+import asyncio
+
+def handle_shutdown(sig, frame):
+    mpesa.destroy()
+
+
+signal.signal(signal.SIGTERM, handle_shutdown)
+```
+
+## Rate Limit Headers
+
+The SDK does not expose rate limit headers from the M-Pesa API. Monitor your usage through the `get_rate_limit_usage` method instead.
+
+## Testing
+
+Disable rate limiting in test environments:
+
+```python
+import os
+
+mpesa = MpesaClient(
+    config={ ... },
+    options={
+        "rateLimitOptions": {
+            "enabled": os.environ.get("FLASK_ENV") == "production",
+        }
+    },
+)
+```
+
+## Troubleshooting
+
+### Rate Limit Not Working
+
+Ensure rate limiting is enabled:
+
+```python
+mpesa = MpesaClient(
+    config={ ... },
+    options={
+        "rateLimitOptions": {
+            "enabled": True,
+        }
+    },
+)
+```
+
+### Redis Connection Issues
+
+Verify Redis connection:
+
+```python
+import logging
+from redis.asyncio import Redis
+
+logger = logging.getLogger(__name__)
+
+async def create_redis():
+    redis = Redis(
+        host=os.environ["REDIS_HOST"],
+        port=int(os.environ["REDIS_PORT"]),
+        password=os.environ["REDIS_PASSWORD"],
+    )
+    try:
+        await redis.ping()
+        logger.info("Redis connected successfully")
+    except Exception as error:
+        logger.error("Redis connection error: %s", error)
+        raise
+    return redis
+```
+
+### Inconsistent Limits Across Servers
+
+Use Redis for distributed rate limiting across multiple servers:
+
+```python
+mpesa = MpesaClient(
+    config={ ... },
+    options={
+        "rateLimitOptions": {
+            "enabled": True,
+            "maxRequests": 100,
+            "windowMs": 60000,
+            "redis": redis,
+        }
+    },
+)
+```
+
+## Configuration Reference
+
+### RateLimitOptions
+
+| Parameter     | Type      | Default | Description                                     |
+| ------------- | --------- | ------- | ----------------------------------------------- |
+| `enabled`     | boolean   | `True`  | Enable or disable rate limiting                 |
+| `maxRequests` | number    | `100`   | Maximum number of requests per window           |
+| `windowMs`    | number    | `60000` | Time window in milliseconds (default: 1 minute) |
+| `redis`       | RedisLike | `None`  | Redis instance for distributed rate limiting    |
+
+### Rate Limit Recommendations
+
+| Environment  | Max Requests | Window | Notes                                |
+| ------------ | ------------ | ------ | ------------------------------------ |
+| Development  | Unlimited    | N/A    | Disable rate limiting                |
+| Staging      | 50           | 1 min  | Conservative limits for testing      |
+| Production   | 100          | 1 min  | Balance between safety and usability |
+| High Traffic | 200          | 1 min  | Use Redis and monitor closely        |
+
+## M-Pesa API Limits
+
+M-Pesa imposes its own rate limits:
+
+- STK Push: 10 requests per second
+- B2C: 5 requests per second
+- B2B: 5 requests per second
+- Account Balance: 1 request per second
+
+The SDK's rate limiting helps you stay within these limits. Adjust your configuration accordingly.

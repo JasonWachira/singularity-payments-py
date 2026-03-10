@@ -35,7 +35,7 @@ Before installing, make sure you have:
 
 ## Server-Side
 
-<Tabs items={["FastAPI", "Django", "Flask", "Sanic", "Starlette", "Litestar", "Quart"]}>
+<Tabs items={["FastAPI", "Django", "Flask"]}>
   <Tab value="FastAPI">
     <Tabs items={["pip", "poetry", "pipenv"]}>
       <Tab value="pip">
@@ -193,27 +193,7 @@ pipenv install singularity-payments
   </Tab>
 </Tabs>
 
-## Async Support
 
-The SDK fully supports async/await for non-blocking operations. For async Redis support (recommended for rate limiting):
-
-<Tabs items={["pip", "poetry", "pipenv"]}>
-  <Tab value="pip">
-```bash
-pip install singularity-payments[async]
-```
-  </Tab>
-  <Tab value="poetry">
-```bash
-poetry add singularity-payments[async]
-```
-  </Tab>
-  <Tab value="pipenv">
-```bash
-pipenv install singularity-payments[async]
-```
-  </Tab>
-</Tabs>
 
 ## Environment Variables
 

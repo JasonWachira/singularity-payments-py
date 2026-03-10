@@ -1,0 +1,5 @@
+requests
+python-dotenv
+
+[django]
+Django>=4.2

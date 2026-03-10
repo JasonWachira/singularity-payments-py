@@ -1,0 +1,299 @@
+---
+title: Account Balance Query
+description: Query your M-Pesa account balance programmatically
+---
+
+## Overview
+
+The Account Balance API allows you to check your M-Pesa business account balance programmatically. This is useful for monitoring your account status, reconciliation, and automated balance tracking.
+
+## How It Works
+
+1. **Initiate Request**: Your application sends an account balance query to M-Pesa
+2. **M-Pesa Processing**: M-Pesa retrieves your current account balance information
+3. **Receive Callback**: M-Pesa sends the balance details to your result URL
+4. **Process Result**: Your application processes the balance information
+
+## Basic Usage
+
+```python
+response = await client.accountBalance({
+  "partyA": "600998", # Optional: defaults to config.shortcode
+  "identifierType": "4", # Optional: defaults to "4" (Paybill)
+  "remarks": "Balance check",
+  "resultUrl":
+    "https://your-domain-name.com/api/mpesa/balance-result",
+  "timeoutUrl":
+    "https://your-domain-name.com/api/mpesa/balance-timeout",
+})
+```
+
+The resultUrl and timeoutUrl are required fields. It defaults to the urls in the config but if you are doing more than one type of mpesa transactions on your app, you will have different endpoints to handle each transaction.
+
+#### If you are only doing B2C payments
+
+You can update your env to this
+
+```
+MPESA_RESULT_URL=https://yourdomain.com/api/mpesa/balance-result
+MPESA_TIMEOUT_URL=https://yourdomain.com/api/mpesa/balance-timeout
+```
+## Real World Example
+
+Here's a complete real world example with database storage and callback handling
+```python
+from datetime import datetime
+from typing import Optional
+
+from pydantic import BaseModel
+
+from app.db import db
+from app.db.models import BalanceQuery
+from app.lib.mpesa import mpesa
+
+
+class BalanceCheckRequest(BaseModel):
+    reason: Optional[str] = None
+
+
+async def check_account_balance(
+    request: BalanceCheckRequest | None = None
+):
+    request = request or BalanceCheckRequest()
+
+    try:
+        # 1. Initiate balance query
+        response = await mpesa.accountBalance(
+            remarks=request.reason or "Balance inquiry"
+        )
+
+        # 2. Store the query with pending status
+        await db.insert(
+            BalanceQuery(
+                conversation_id=response["ConversationID"],
+                originator_conversation_id=response["OriginatorConversationID"],
+                status="pending",
+                remarks=request.reason or "Balance inquiry",
+                created_at=datetime.utcnow(),
+            )
+        )
+
+        return {
+            "success": True,
+            "conversationId": response["ConversationID"],
+            "message": response["ResponseDescription"],
+        }
+
+    except Exception as error:
+        print("Balance query failed:", error)
+        raise
+```
+
+### Handle the callback
+```python
+from singularity_payments import MpesaClient
+from datetime import datetime
+
+from app.db import db
+from app.db.models import BalanceQuery
+from app.services.notifications import notify_admin
+
+class AccountBalanceResult(TypedDict):
+    conversationId: str
+    workingBalance: float
+    availableBalance: float
+    bookedBalance: float
+
+
+async def on_account_balance_result(data: AccountBalanceResult) -> None:
+    print("Balance Retrieved:", {
+        "workingBalance": data["workingBalance"],
+        "availableBalance": data["availableBalance"],
+        "bookedBalance": data["bookedBalance"],
+    })
+
+    await db.balance_queries.update(
+        where={"conversation_id": data["conversationId"]},
+        data={
+            "status": "completed",
+            "working_balance": data["workingBalance"],
+            "available_balance": data["availableBalance"],
+            "booked_balance": data["bookedBalance"],
+            "updated_at": datetime.utcnow(),
+        },
+    )
+
+    await notify_admin(
+        subject="Account Balance Update",
+        balance=data["availableBalance"],
+    )
+
+config = {
+# your config
+}
+
+mpesa = MpesaClient(
+    config,
+    options={
+        "callbackOptions": {
+            "onAccountBalanceResult": on_account_balance_result,
+            "validateIp": True,
+        },
+        "requestTimeout": 30_000,
+    },
+)
+```
+
+
+## API Reference
+
+### Account Balance Request
+
+```python
+BalanceIdentifierType = Literal["1", "2", "4"]
+
+@dataclass
+class AccountBalanceRequest:
+    partyA: Optional[str] = None  # Business shortcode to query
+    identifierType: Optional[BalanceIdentifierType] = None  # Type of organization
+    remarks: Optional[str] = None  # Query description
+    resultUrl: Optional[str] = None  # Override default result URL
+    timeoutUrl: Optional[str] = None  # Override default timeout URL
+```
+
+
+
+#### Parameters
+
+| Parameter        | Type                  | Required | Description                                        |
+| ---------------- | --------------------- | -------- | -------------------------------------------------- |
+| `partyA`         | str                   | No       | Business shortcode. Defaults to `config.shortcode` |
+| `identifierType` | BalanceIdentifierType | No       | Organization type. Defaults to `"4"` (Paybill)     |
+| `remarks`        | str                   | No       | Description of the query. Max 100 characters       |
+| `resultUrl`      | str                   | No       | Override the default callback URL for this query   |
+| `timeoutUrl`     | str                   | No       | Override the default timeout URL for this query    |
+
+#### Identifier Types
+
+| Type | Description           | Usage                        |
+| ---- | --------------------- | ---------------------------- |
+| `1`  | MSISDN (Phone Number) | For individual accounts      |
+| `2`  | Till Number           | For Till numbers             |
+| `4`  | Paybill Number        | For Paybill numbers (Common) |
+
+### Account Balance Response
+
+```python
+@dataclass
+class AccountBalanceResponse:
+    ConversationID: str  # Unique conversation ID
+    OriginatorConversationID: str  # Your unique request ID
+    ResponseCode: str  # "0" = success
+    ResponseDescription: str  # Human-readable response
+```
+
+
+
+#### Response Codes
+
+| Code           | Description               | Action                         |
+| -------------- | ------------------------- | ------------------------------ |
+| `0`            | Success. Request accepted | Wait for callback with balance |
+| `1`            | Rejected                  | Check error message and retry  |
+| `500.001.1001` | Invalid credentials       | Verify initiator credentials   |
+
+### Callback Data Structure
+
+When M-Pesa sends the result, you'll receive:
+
+```python
+@dataclass
+class AccountBalanceCallbackData:
+    isSuccess: bool
+    workingBalance: Optional[float] = None  # Current working account balance
+    availableBalance: Optional[float] = None  # Available balance for transactions
+    bookedBalance: Optional[float] = None  # Reserved/booked funds
+    errorMessage: Optional[str] = None  # Only present on failure
+```
+
+#### Balance Types Explained
+
+- **Working Balance**: The current balance in your working account
+- **Available Balance**: Funds available for transactions (Working Balance - Booked Balance)
+- **Booked Balance**: Funds reserved for pending transactions
+
+## Troubleshooting
+
+### "Invalid Initiator Credentials"
+
+**Cause**: Incorrect initiator name or security credential
+
+**Solution**:
+
+```bash
+# Verify credentials
+echo $MPESA_INITIATOR_NAME
+echo $MPESA_SECURITY_CREDENTIAL
+
+# Regenerate security credential from developer portal if needed
+```
+
+### "Invalid ShortCode"
+
+**Cause**: Incorrect shortcode for environment
+
+**Solution**:
+
+```typescript
+// Sandbox
+shortcode: "174379";
+
+// Production
+shortcode: "YOUR_PAYBILL_NUMBER";
+```
+
+### Callback Not Received
+
+**Causes**:
+
+1. Result URL not publicly accessible
+2. Firewall blocking Safaricom IPs
+3. Route not properly configured
+
+**Solutions**:
+
+```bash
+# 1. Use ngrok for local development
+ngrok http 3000
+
+# 2. Check Safaricom IPs are allowed
+# 196.201.214.200, 196.201.214.206, etc.
+```
+
+### Balance Shows Zero
+
+**Cause**: Querying wrong shortcode or account not active
+
+**Solution**:
+
+- Verify you're querying the correct shortcode
+- Ensure the account has been activated by Safaricom
+- Check that you have the correct identifier type
+- Verify initiator has permission to query balance
+
+## Result Codes
+
+Common result codes in callbacks:
+
+| Code | Description        | Meaning                                   |
+| ---- | ------------------ | ----------------------------------------- |
+| `0`  | Success            | Balance retrieved successfully            |
+| `1`  | Insufficient funds | Not applicable for balance queries        |
+| `11` | Invalid parameters | Check initiator credentials and shortcode |
+| `17` | System error       | Try again later                           |
+
+## Additional Resources
+
+- [M-Pesa Account Balance API Documentation](https://developer.safaricom.co.ke/APIs/AccountBalance)
+- [Error Codes Reference](https://developer.safaricom.co.ke/ErrorCodes)
+- [IP Whitelist Information](https://developer.safaricom.co.ke/IPs)

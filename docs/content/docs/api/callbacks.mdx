@@ -1,0 +1,413 @@
+---
+title: Callbacks
+description: Handle M-Pesa callback notifications for all transaction types
+---
+
+import { Tab, Tabs } from "fumadocs-ui/components/tabs";
+import { Callout } from "fumadocs-ui/components/callout";
+import { Step, Steps } from "fumadocs-ui/components/steps";
+
+## Overview
+
+M-Pesa sends asynchronous callback notifications to your server when transactions are completed or when they time out. The SDK provides handlers for all callback types including STK Push, C2B, B2C, B2B, Account Balance, Transaction Status, and Reversal callbacks.
+
+<Callout type="info">
+  All callbacks from M-Pesa must receive a response with `ResultCode` and
+  `ResultDesc`. The SDK handles this automatically.
+</Callout>
+
+## Callback Types
+
+The SDK supports the following callback types:
+
+- **STK Push Callbacks** - Results from Lipa Na M-Pesa Online payments
+- **C2B Validation** - Validate incoming customer payments before acceptance
+- **C2B Confirmation** - Confirm completed customer payments
+- **B2C Result** - Results from business to customer payments
+- **B2B Result** - Results from business to business payments
+- **Account Balance Result** - Account balance query results
+- **Transaction Status Result** - Transaction status query results
+- **Reversal Result** - Transaction reversal results
+- **Timeout Callbacks** - Notifications when requests timeout
+
+## Setting Up Callbacks
+
+<Steps>
+
+<Step>
+### Configure Callback Handlers
+
+Set up callback handlers when initializing the M-Pesa client:
+
+```python
+import os
+from singularity_payments import MpesaClient
+
+
+async def on_success(data):
+    print("Payment successful:", data)
+    # Update database, send confirmation email, etc.
+
+
+async def on_failure(data):
+    print("Payment failed:", data)
+    # Handle failed payment
+
+
+async def on_c2b_confirmation(data):
+    print("C2B payment received:", data)
+    # Process C2B payment
+
+
+async def on_c2b_validation(data):
+    # Validate payment before acceptance
+    return {"accept": True, "message": "Accepted"}  # Return accept: False to reject
+
+
+async def on_b2c_result(data):
+    print("B2C payment completed:", data)
+
+
+async def on_b2b_result(data):
+    print("B2B payment completed:", data)
+
+
+async def on_account_balance_result(data):
+    print("Account balance:", data)
+
+
+async def on_transaction_status_result(data):
+    print("Transaction status:", data)
+
+
+async def on_reversal_result(data):
+    print("Reversal completed:", data)
+
+
+async def is_duplicate(checkout_request_id: str) -> bool:
+    # Check if callback already processed
+    return False
+
+
+client = MpesaClient(
+    config={
+        "environment": "sandbox",
+        "consumerKey": os.environ["MPESA_CONSUMER_KEY"],
+        "consumerSecret": os.environ["MPESA_CONSUMER_SECRET"],
+        "shortcode": os.environ["MPESA_SHORTCODE"],
+        "passkey": os.environ["MPESA_PASSKEY"],
+        "initiatorName": os.environ["MPESA_INITIATOR_NAME"],
+        "securityCredential": os.environ["MPESA_SECURITY_CREDENTIAL"],
+        "callbackUrl": "https://yourdomain.com/mpesa/stk/callback",
+        "resultUrl": "https://yourdomain.com/mpesa/result",
+        "timeoutUrl": "https://yourdomain.com/mpesa/timeout",
+    },
+    options={
+        "callbackOptions": {
+            "onSuccess": on_success,
+            "onFailure": on_failure,
+            "onC2BConfirmation": on_c2b_confirmation,
+            "onC2BValidation": on_c2b_validation,
+            "onB2CResult": on_b2c_result,
+            "onB2BResult": on_b2b_result,
+            "onAccountBalanceResult": on_account_balance_result,
+            "onTransactionStatusResult": on_transaction_status_result,
+            "onReversalResult": on_reversal_result,
+            "validateIp": True,
+            "isDuplicate": is_duplicate,
+        }
+    },
+)
+```
+
+</Step>
+
+<Step>
+### Create Callback Routes
+
+Set up routes to receive M-Pesa callbacks.
+
+The frameworks have a default catch-all route which will handle all the callbacks.
+
+For C2B callbacks, we add an additional route to handle the callback as M-Pesa does not allow registering a callback URL with the word "mpesa" in it.
+
+For more details check the C2B Registration page.
+
+</Step>
+
+</Steps>
+
+## Callback Data Structures
+
+### STK Push Callback
+
+```python
+from typing import TypedDict, NotRequired
+
+class ParsedCallbackData(TypedDict):
+    merchantRequestId: str
+    CheckoutRequestID: str
+    resultCode: int
+    resultDescription: str
+    amount: NotRequired[float]
+    mpesaReceiptNumber: NotRequired[str]
+    transactionDate: NotRequired[str]
+    phoneNumber: NotRequired[str]
+    isSuccess: bool
+    errorMessage: NotRequired[str]
+```
+
+### C2B Callback
+
+```python
+class ParsedC2BCallback(TypedDict):
+    transactionType: str
+    transactionId: str
+    transactionTime: str
+    amount: float
+    businessShortCode: str
+    billRefNumber: str
+    invoiceNumber: NotRequired[str]
+    msisdn: str
+    firstName: NotRequired[str]
+    middleName: NotRequired[str]
+    lastName: NotRequired[str]
+```
+
+### B2C Result
+
+```python
+class B2CResult(TypedDict):
+    isSuccess: bool
+    transactionId: NotRequired[str]
+    amount: NotRequired[float]
+    recipientPhone: NotRequired[str]
+    charges: NotRequired[float]
+    errorMessage: NotRequired[str]
+```
+
+### B2B Result
+
+```python
+class B2BResult(TypedDict):
+    isSuccess: bool
+    transactionId: NotRequired[str]
+    amount: NotRequired[float]
+    conversationId: NotRequired[str]
+    originatorConversationId: NotRequired[str]
+    debitAccountBalance: NotRequired[str]
+    debitPartyAffectedAccountBalance: NotRequired[str]
+    transactionCompletedTime: NotRequired[str]
+    receiverPartyPublicName: NotRequired[str]
+    currency: NotRequired[str]
+    errorMessage: NotRequired[str]
+```
+
+### Account Balance Result
+
+```python
+class AccountBalanceResult(TypedDict):
+    isSuccess: bool
+    workingBalance: NotRequired[float]
+    availableBalance: NotRequired[float]
+    bookedBalance: NotRequired[float]
+    errorMessage: NotRequired[str]
+```
+
+### Transaction Status Result
+
+```python
+class TransactionStatusResult(TypedDict):
+    isSuccess: bool
+    receiptNo: NotRequired[str]
+    amount: NotRequired[float]
+    completedTime: NotRequired[str]
+    originatorConversationId: NotRequired[str]
+    errorMessage: NotRequired[str]
+```
+
+### Reversal Result
+
+```python
+class ReversalResult(TypedDict):
+    isSuccess: bool
+    transactionId: NotRequired[str]
+    errorMessage: NotRequired[str]
+```
+
+## IP Validation
+
+The SDK automatically validates that callbacks come from Safaricom's known IP addresses:
+
+```python
+import os
+from singularity_payments import MpesaClient
+
+client = MpesaClient(
+    config={
+        "environment": "sandbox",
+        "consumerKey": os.environ["MPESA_CONSUMER_KEY"],
+        "consumerSecret": os.environ["MPESA_CONSUMER_SECRET"],
+        "shortcode": os.environ["MPESA_SHORTCODE"],
+        "passkey": os.environ["MPESA_PASSKEY"],
+    },
+    options={
+        "callbackOptions": {
+            "validateIp": True,
+            "allowedIps": [
+                "196.201.214.200",
+                "196.201.214.206",
+                "196.201.213.114",
+                "196.201.214.207",
+                "196.201.214.208",
+                "196.201.213.44",
+                "196.201.212.127",
+                "196.201.212.138",
+                "196.201.212.129",
+                "196.201.212.136",
+                "196.201.212.74",
+                "196.201.212.69",
+            ],
+        }
+    },
+)
+```
+
+<Callout type="warn">
+  Always enable IP validation in production to prevent unauthorized callback
+  requests.
+</Callout>
+
+## Duplicate Detection
+
+Prevent processing the same callback multiple times:
+
+```python
+import os
+from singularity_payments import MpesaClient
+
+processed_callbacks: set[str] = set()
+
+
+async def is_duplicate(checkout_request_id: str) -> bool:
+    if checkout_request_id in processed_callbacks:
+        return True
+    processed_callbacks.add(checkout_request_id)
+    return False
+
+
+client = MpesaClient(
+    config={
+        "environment": "sandbox",
+        "consumerKey": os.environ["MPESA_CONSUMER_KEY"],
+        "consumerSecret": os.environ["MPESA_CONSUMER_SECRET"],
+        "shortcode": os.environ["MPESA_SHORTCODE"],
+        "passkey": os.environ["MPESA_PASSKEY"],
+    },
+    options={
+        "callbackOptions": {
+            "isDuplicate": is_duplicate,
+        }
+    },
+)
+```
+
+## Error Codes
+
+Common M-Pesa result codes:
+
+| Code | Description                                                    |
+| ---- | -------------------------------------------------------------- |
+| 0    | Success                                                        |
+| 1    | Insufficient funds in M-Pesa account                           |
+| 17   | User cancelled the transaction                                 |
+| 26   | System internal error                                          |
+| 1001 | Unable to lock subscriber, a transaction is already in process |
+| 1019 | Transaction expired, no response from user                     |
+| 1032 | Request cancelled by user                                      |
+| 1037 | Timeout in sending PIN request                                 |
+| 2001 | Wrong PIN entered                                              |
+| 9999 | Request cancelled by user                                      |
+
+## Custom Logging
+
+Add custom logging to track callback processing:
+
+```python
+import os
+import logging
+from singularity_payments import MpesaClient
+
+logger = logging.getLogger(__name__)
+
+client = MpesaClient(
+    config={
+        "environment": "sandbox",
+        "consumerKey": os.environ["MPESA_CONSUMER_KEY"],
+        "consumerSecret": os.environ["MPESA_CONSUMER_SECRET"],
+        "shortcode": os.environ["MPESA_SHORTCODE"],
+        "passkey": os.environ["MPESA_PASSKEY"],
+    },
+    options={
+        "callbackOptions": {
+            "logger": {
+                "info": lambda message, data=None: logger.info(f"[INFO] {message} {data or ''}"),
+                "error": lambda message, data=None: logger.error(f"[ERROR] {message} {data or ''}"),
+                "warn": lambda message, data=None: logger.warning(f"[WARN] {message} {data or ''}"),
+            }
+        }
+    },
+)
+```
+
+## Testing Callbacks
+
+Parse callbacks without handling them (useful for testing):
+
+```python
+parsed = client.parse_stk_callback(stk_callback)
+print("Parsed STK callback:", parsed)
+
+parsed_c2b = client.parse_c2b_callback(c2b_callback)
+print("Parsed C2B callback:", parsed_c2b)
+```
+
+## Best Practices
+
+1. Always return a response with `ResultCode` and `ResultDesc` to M-Pesa
+2. Process callbacks asynchronously to avoid timeouts
+3. Implement duplicate detection to prevent double-processing
+4. Enable IP validation in production
+5. Log all callbacks for auditing and debugging
+6. Use database transactions when updating records based on callbacks
+7. Send confirmation messages to customers after successful payments
+8. Monitor callback failures and implement retry logic where appropriate
+9. Keep callback URLs secure with HTTPS
+10. Store raw callback data before processing for troubleshooting
+
+<Callout type="info">
+  M-Pesa expects a response within 30 seconds. Always respond quickly and
+  process heavy operations asynchronously.
+</Callout>
+
+## Troubleshooting
+
+### Callbacks Not Received
+
+- Verify your callback URLs are publicly accessible
+- Check that your server is running on HTTPS
+- Ensure your firewall allows traffic from Safaricom IPs
+- Verify callback URLs are registered correctly with M-Pesa
+
+### Duplicate Callbacks
+
+- Implement duplicate detection using the `isDuplicate` option
+- Store processed callback IDs in a database or cache
+- Use idempotent operations that can safely run multiple times
+
+### Callback Validation Failures
+
+- Check that IP validation is configured correctly
+- Verify the callback structure matches the expected format
+- Enable logging to see detailed error messages
+- Test with sample callbacks before going live

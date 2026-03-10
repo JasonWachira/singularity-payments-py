@@ -1,0 +1,431 @@
+---
+title: C2B Simulation
+description: Test C2B payments in sandbox environment
+---
+
+import { Tab, Tabs } from "fumadocs-ui/components/tabs";
+
+## Overview
+
+C2B (Customer to Business) Simulation allows you to test customer-initiated payments in the sandbox environment. This simulates a customer making a payment from their M-Pesa account to your paybill or till number.
+
+## How It Works
+
+1. **Simulate Payment**: Your application sends a simulation request to M-Pesa sandbox
+2. **M-Pesa Processes**: Sandbox processes the simulated payment
+3. **Validation Callback**: M-Pesa sends validation request to your validation URL
+4. **Confirmation Callback**: M-Pesa sends confirmation to your confirmation URL
+5. **Process Result**: Your application processes the payment confirmation
+
+## Usage
+
+### Client Side
+
+```python
+response = await mpesa_client.simulate_c2b({
+    "amount": 100,
+    "phoneNumber": "254712345678",
+    "billRefNumber": "INV-001",
+    "commandID": "CustomerPayBillOnline",
+})
+```
+
+### Server Side
+
+```python
+response = await mpesa.simulate_c2b({
+    # "shortcode": "600998",  # You can optionally use a shortcode but it will use what is in the config by default
+    "amount": 100,
+    "phoneNumber": "254712345678",
+    "billRefNumber": "INV-001",
+    "commandID": "CustomerPayBillOnline",
+})
+```
+
+### Successful Response
+
+```json
+{
+  "ConversationID": "AG_20231215_000012345678901",
+  "OriginatorCoversationID": "12345-67890-1",
+  "ResponseDescription": "Accept the service request successfully."
+}
+```
+
+### Complete Example
+
+```python
+from typing import TypedDict
+from datetime import datetime
+
+from app.db import db
+from app.lib.mpesa import mpesa
+
+
+class SimulatePaymentRequest(TypedDict):
+    productId: str
+    phoneNumber: str
+    billRefNumber: str
+
+
+async def simulate_customer_payment(request: SimulatePaymentRequest):
+    product_id = request["productId"]
+    phone_number = request["phoneNumber"]
+    bill_ref_number = request["billRefNumber"]
+
+    try:
+        product = await db.products.find_unique(
+            where={"id": product_id}
+        )
+
+        if not product:
+            raise Exception("Product not found")
+
+        amount = product.price
+
+        response = await mpesa.simulate_c2b({
+            "amount": float(amount),
+            "phoneNumber": phone_number,
+            "billRefNumber": bill_ref_number,
+            "commandID": "CustomerPayBillOnline",
+        })
+
+        await db.payments.create(
+            data={
+                "conversation_id": response["ConversationID"],
+                "originator_conversation_id": response["OriginatorCoversationID"],
+                "product_id": product_id,
+                "phone_number": phone_number,
+                "amount": amount,
+                "bill_ref_number": bill_ref_number,
+                "status": "pending",
+                "created_at": datetime.utcnow(),
+            }
+        )
+
+        return {
+            "success": True,
+            "conversationId": response["ConversationID"],
+            "message": response["ResponseDescription"],
+        }
+
+    except Exception as error:
+        print("Simulation failed:", error)
+        raise
+```
+
+## API Reference
+
+### C2B Simulate Request
+
+```python
+from typing import TypedDict, Literal, NotRequired
+
+class C2BSimulateRequest(TypedDict):
+    amount: float
+    phoneNumber: str
+    billRefNumber: str
+    commandID: NotRequired[Literal["CustomerPayBillOnline", "CustomerBuyGoodsOnline"]]
+```
+
+#### Parameters
+
+| Parameter       | Type   | Required | Description                                       |
+| --------------- | ------ | -------- | ------------------------------------------------- |
+| `amount`        | number | Yes      | Payment amount in KES. Minimum: 1                 |
+| `phoneNumber`   | string | Yes      | Customer's phone number. Format: `254XXXXXXXXX`   |
+| `billRefNumber` | string | Yes      | Account reference/bill reference number           |
+| `commandID`     | string | No       | Payment type. Defaults to `CustomerPayBillOnline` |
+
+#### Command IDs
+
+| Command ID               | Description               | Use Case         |
+| ------------------------ | ------------------------- | ---------------- |
+| `CustomerPayBillOnline`  | Payment to paybill        | Paybill payments |
+| `CustomerBuyGoodsOnline` | Payment to till/buy goods | Till payments    |
+
+### C2B Simulate Response
+
+```python
+class C2BSimulateResponse(TypedDict):
+    ConversationID: str
+    OriginatorCoversationID: str
+    ResponseDescription: str
+```
+
+## Handling C2B Callbacks
+
+### Validation Callback
+
+The validation callback allows you to accept or reject payments before they are processed.
+
+```python
+import os
+from singularity_payments import MpesaClient
+from app.db import db
+
+
+async def on_validate(data):
+    print("Validating payment:", {
+        "amount": data["TransAmount"],
+        "billRefNumber": data["BillRefNumber"],
+        "phone": data["MSISDN"],
+    })
+
+    amount = float(data["TransAmount"])
+
+    if amount < 10:
+        return {
+            "accept": False,
+            "message": "Minimum payment is KES 10",
+        }
+
+    order = await db.orders.find_unique(
+        where={"bill_ref_number": data["BillRefNumber"]}
+    )
+
+    if not order:
+        return {
+            "accept": False,
+            "message": "Invalid bill reference number",
+        }
+
+    if order.amount != amount:
+        return {
+            "accept": False,
+            "message": "Amount does not match order",
+        }
+
+    return {
+        "accept": True,
+        "message": "Payment validated successfully",
+    }
+
+
+mpesa = MpesaClient(
+    config={
+        # ... your config
+    },
+    options={
+        "c2bValidationOptions": {
+            "onValidate": on_validate,
+        }
+    },
+)
+```
+
+### Confirmation Callback
+
+The confirmation callback is called after a successful payment.
+
+```python
+import os
+from datetime import datetime
+from singularity_payments import MpesaClient
+from app.db import db
+from app.services.notifications import send_confirmation_email
+
+
+async def on_confirm(data):
+    print("Payment confirmed:", {
+        "transactionId": data["TransID"],
+        "amount": data["TransAmount"],
+        "billRefNumber": data["BillRefNumber"],
+        "phone": data["MSISDN"],
+        "transactionTime": data["TransTime"],
+    })
+
+    await db.payments.create(
+        data={
+            "transaction_id": data["TransID"],
+            "amount": float(data["TransAmount"]),
+            "bill_ref_number": data["BillRefNumber"],
+            "phone_number": data["MSISDN"],
+            "transaction_time": datetime.strptime(data["TransTime"], "%Y%m%d%H%M%S"),
+            "business_short_code": data["BusinessShortCode"],
+            "status": "completed",
+        }
+    )
+
+    await db.orders.update(
+        where={"bill_ref_number": data["BillRefNumber"]},
+        data={
+            "status": "paid",
+            "paid_at": datetime.utcnow(),
+        },
+    )
+
+    await send_confirmation_email(data)
+
+
+async def is_duplicate(transaction_id: str) -> bool:
+    existing = await db.payments.find_unique(
+        where={"transaction_id": transaction_id}
+    )
+    return existing is not None
+
+
+mpesa = MpesaClient(
+    config={
+        # ... your config
+    },
+    options={
+        "c2bConfirmationOptions": {
+            "onConfirm": on_confirm,
+            "isDuplicate": is_duplicate,
+            "validateIp": True,
+        }
+    },
+)
+```
+
+### C2B Callback Data Structure
+
+```python
+from typing import TypedDict, NotRequired
+
+class C2BCallback(TypedDict):
+    TransactionType: str
+    TransID: str
+    TransTime: str
+    TransAmount: str
+    BusinessShortCode: str
+    BillRefNumber: str
+    InvoiceNumber: NotRequired[str]
+    OrgAccountBalance: NotRequired[str]
+    ThirdPartyTransID: NotRequired[str]
+    MSISDN: str
+    FirstName: NotRequired[str]
+    MiddleName: NotRequired[str]
+    LastName: NotRequired[str]
+```
+
+## Best Practices
+
+### 1. Validate Before Confirming
+
+Always implement validation to prevent invalid payments:
+
+```python
+async def on_validate(data):
+    is_valid = await validate_payment(data)
+    return {
+        "accept": is_valid,
+        "message": "Valid payment" if is_valid else "Invalid payment details",
+    }
+```
+
+### 2. Prevent Duplicate Processing
+
+Check for duplicate transactions:
+
+```python
+async def is_duplicate(transaction_id: str) -> bool:
+    existing = await db.payments.find_unique(
+        where={"transaction_id": transaction_id}
+    )
+    return existing is not None
+```
+
+### 3. Store Transaction Details
+
+Always store complete transaction information:
+
+```python
+await db.payments.create(
+    data={
+        "transaction_id": data["TransID"],
+        "amount": float(data["TransAmount"]),
+        "bill_ref_number": data["BillRefNumber"],
+        "phone_number": data["MSISDN"],
+        "business_short_code": data["BusinessShortCode"],
+        "transaction_time": datetime.strptime(data["TransTime"], "%Y%m%d%H%M%S"),
+        "transaction_type": data["TransactionType"],
+        "first_name": data.get("FirstName"),
+        "middle_name": data.get("MiddleName"),
+        "last_name": data.get("LastName"),
+    }
+)
+```
+
+### 4. Validate IP Addresses
+
+Enable IP validation in production:
+
+```python
+options={
+    "c2bConfirmationOptions": {
+        "validateIp": True,
+    }
+}
+```
+
+## Troubleshooting
+
+### "Invalid Access Token"
+
+**Cause**: Consumer key/secret incorrect or expired
+
+**Solution**:
+
+```bash
+echo $MPESA_CONSUMER_KEY
+echo $MPESA_CONSUMER_SECRET
+```
+
+### "Invalid ShortCode"
+
+**Cause**: Incorrect shortcode for environment
+
+**Solution**:
+
+```python
+config={
+    "shortcode": "600000",
+    # ... other config
+}
+```
+
+### Validation Callback Not Received
+
+**Causes**:
+
+1. URLs not registered with M-Pesa
+2. Callback URL not publicly accessible
+3. Firewall blocking Safaricom IPs
+
+**Solutions**:
+
+```bash
+ngrok http 8000
+```
+
+```python
+await mpesa.register_c2b_url({
+    "shortCode": "600000",
+    "responseType": "Completed",
+    "confirmationURL": "https://your-ngrok-url.ngrok.io/api/mpesa/c2b-confirmation",
+    "validationURL": "https://your-ngrok-url.ngrok.io/api/mpesa/c2b-validation",
+})
+```
+
+### Payment Rejected in Validation
+
+**Cause**: Validation callback returned `accept: False`
+
+**Solution**: Check validation logic:
+
+```python
+async def on_validate(data):
+    print("Validation data:", data)
+    return {"accept": True, "message": "Accepted"}
+```
+
+## Important Notes
+
+1. C2B simulation only works in sandbox environment
+2. You must register C2B URLs before simulating payments
+3. Validation callback must respond within 30 seconds
+4. Use paybill shortcode for `CustomerPayBillOnline`
+5. Use till number for `CustomerBuyGoodsOnline`
+6. Test phone numbers in sandbox: 254708374149

@@ -68,7 +68,7 @@ class C2BCallback(TypedDict):
 class C2BRegisterResponse(TypedDict):
     OriginatorConversationID: str
     ResponseCode: str
-    ResponseDescription: str 
+    ResponseDescription: str
 
 B2CCommandID = Literal["BusinessPayment", "SalaryPayment", "PromotionPayment"]
 
@@ -226,3 +226,18 @@ class DynamicQRResponse(TypedDict):
     ResponseCode: str
     ResponseDescription: str
     QRCode: str # base64 encoded image
+
+
+
+class C2BSimulateRequest(TypedDict):
+    amount: float
+    phoneNumber: str
+    billRefNumber: str
+    commandID: NotRequired[Literal["CustomerPayBillOnline", "CustomerBuyGoodsOnline"]]
+    shortcode: NotRequired[str]
+
+
+class C2BSimulateResponse(TypedDict):
+    ConversationID: str
+    OriginatorCoversationID: str
+    ResponseDescription: str

@@ -221,6 +221,25 @@ class MpesaClient:
             f"b2c:{phone}",
         )
 
+    async def simulate_c2b(self, request: C2BSimulateRequest) -> C2BSimulateResponse:
+        if request["amount"] < 1:
+            raise MpesaValidationError("C2B simulation amount must be ≥ 1")
+
+        phone = self.validateAndFormatPhone(request["phoneNumber"])
+
+        payload = {
+            "ShortCode": request.get("shortcode") or self.config["shortcode"],
+            "CommandID": request.get("commandID") or "CustomerPayBillOnline",
+            "Amount": math.floor(request["amount"]),
+            "Msisdn": phone,
+            "BillRefNumber": request["billRefNumber"],
+        }
+
+        return await self.makeRequest(
+            "/mpesa/c2b/v1/simulate",
+            payload,
+            f"simulate_c2b:{phone}",
+        )
     async def b2b(self, request: B2BRequest) -> B2BResponse:
         if request["amount"] < 1:
             raise MpesaValidationError("Amount must be ≥ 1")

@@ -1,0 +1,355 @@
+---
+title: C2B Registration
+description: Register validation and confirmation URLs for Customer to Business payments
+---
+
+import { Tab, Tabs } from "fumadocs-ui/components/tabs";
+
+## Overview
+
+Before you can receive C2B payments, you must register your validation and confirmation URLs with M-Pesa. This tells M-Pesa where to send payment notifications when customers pay to your paybill or till number.
+
+## How It Works
+
+1. **Register URLs**: Send your validation and confirmation URLs to M-Pesa
+2. **Customer Pays**: Customer initiates payment to your paybill/till
+3. **Validation Request**: M-Pesa sends payment details to your validation URL
+4. **Accept/Reject**: Your system validates and accepts or rejects the payment
+5. **Confirmation**: M-Pesa sends confirmation to your confirmation URL after successful payment
+
+## Usage
+```python
+response = await mpesa.client.registerC2BUrl({
+      "shortCode": "600998", # use this shortcode for C2B Transactions
+      "responseType": "Completed",
+      "confirmationURL":
+        "https://your-domain.ngrok-free.dev/api/payments/c2b-confirmation",
+      "validationURL":
+        "https://your-domain.ngrok-free.dev/api/payments/c2b-validation"
+})
+```
+### Successful Response
+
+```json
+{
+  "OriginatorCoversationID": "12345-67890-1",
+  "ResponseCode": "0",
+  "ResponseDescription": "Success"
+}
+```
+
+### Complete example with database
+```python
+from typing import TypedDict
+from datetime import datetime
+
+from app.db import db
+from app.lib.mpesa import mpesa
+
+
+class RegisterC2BUrlsRequest(TypedDict):
+    shortCode: str
+    confirmationURL: str
+    validationURL: str
+
+async def register_c2b_urls(request: RegisterC2BUrlsRequest):
+    short_code = request["shortCode"]
+    confirmation_url = request["confirmationURL"]
+    validation_url = request["validationURL"]
+
+    try:
+        # 1️ Register C2B URLs with M-Pesa
+        response = await mpesa.registerC2BUrl({
+            "shortCode": short_code,
+            "responseType": "Completed",
+            "confirmationURL": confirmation_url,
+            "validationURL": validation_url,
+        })
+
+        # 2️ Persist registration details
+        await db.c2b_registrations.insert({
+            "short_code": short_code,
+            "confirmation_url": confirmation_url,
+            "validation_url": validation_url,
+            "originator_conversation_id": response["OriginatorConversationID"],
+            "response_code": response["ResponseCode"],
+            "response_description": response["ResponseDescription"],
+            "registered_at": datetime.utcnow(),
+        })
+
+        return {
+            "success": True,
+            "message": "URLs registered successfully",
+            "data": response,
+        }
+
+    except Exception as error:
+        print("C2B URL registration failed:", error)
+        raise
+```
+
+
+## API Reference
+
+### C2B Register Request
+```python
+class C2BRegisterRequest(TypedDict):
+    shortCode: str
+    responseType: Literal["Completed", "Cancelled"]
+    confirmationURL: str
+    validationURL: str
+
+```
+
+#### Parameters
+
+| Parameter         | Type   | Required | Description                                    |
+| ----------------- | ------ | -------- | ---------------------------------------------- |
+| `shortCode`       | string | Yes      | Your paybill or till number                    |
+| `responseType`    | string | Yes      | When to send confirmation: Completed/Cancelled |
+| `confirmationURL` | string | Yes      | URL to receive payment confirmations           |
+| `validationURL`   | string | Yes      | URL to validate payments before processing     |
+
+#### Response Types
+
+| Type        | Description                                                         |
+| ----------- | ------------------------------------------------------------------- |
+| `Completed` | M-Pesa sends confirmation only for completed payments               |
+| `Cancelled` | M-Pesa sends confirmation for both completed and cancelled payments |
+
+### C2B Register Response
+
+```python
+class C2BRegisterResponse(TypedDict):
+    OriginatorConversationID: str
+    ResponseCode: str
+    ResponseDescription: str
+
+```
+#### Response Codes
+
+| Code | Description | Meaning                      |
+| ---- | ----------- | ---------------------------- |
+| `0`  | Success     | URLs registered successfully |
+| `1`  | Rejected    | Registration failed          |
+
+
+## Setting Up Callback URLs
+
+### Validation URL Setup
+
+The validation URL is called before M-Pesa processes the payment. You can accept or reject the payment based on your business logic.
+
+```python
+from singularity_payments import MpesaClient
+import os
+from app.db import db
+
+async def on_validate(data: C2BValidationData) -> C2BValidationResult:
+    print("Validating C2B payment:", {
+        "amount": data["TransAmount"],
+        "billRefNumber": data["BillRefNumber"],
+        "phone": data["MSISDN"],
+        "transactionId": data["TransID"],
+    })
+
+    amount = float(data["TransAmount"])
+
+    if amount < 10:
+        return {
+            "accept": False,
+            "message": "Minimum payment is KES 10",
+        }
+
+    order = await db.orders.find_unique(
+        where={"bill_ref_number": data["BillRefNumber"]}
+    )
+
+    if not order:
+        return {
+            "accept": False,
+            "message": "Invalid bill reference number",
+        }
+
+    if order.amount != amount:
+        return {
+            "accept": False,
+            "message": "Amount does not match order",
+        }
+
+    if order.status == "paid":
+        return {
+            "accept": False,
+            "message": "Order already paid",
+        }
+
+    return {
+        "accept": True,
+        "message": "Payment validated successfully",
+    }
+
+```
+
+Initialize a new mpesa client
+
+```python
+mpesa = MpesaClient(
+    config={
+        "environment": "sandbox",
+        "consumerKey": os.environ["MPESA_CONSUMER_KEY"],
+        "consumerSecret": os.environ["MPESA_CONSUMER_SECRET"],
+        "shortcode": os.environ["MPESA_SHORTCODE"],
+        "passkey": os.environ["MPESA_PASSKEY"],
+        "initiatorName": os.environ["MPESA_INITIATOR_NAME"],
+        "securityCredential": os.environ["MPESA_SECURITY_CREDENTIAL"],
+        "callbackUrl": f'{os.environ["APP_URL"]}/api/mpesa/callback',
+        "resultUrl": f'{os.environ["APP_URL"]}/api/mpesa/result',
+        "timeoutUrl": f'{os.environ["APP_URL"]}/api/mpesa/timeout',
+    },
+    options={
+        "c2bValidationOptions": {
+            "onValidate": on_validate,
+        }
+    },
+)
+```
+
+### Confirmation URL Setup
+
+The confirmation URL is called after a successful payment. This is where you update your database and fulfill orders.
+```python
+import os
+from datetime import datetime
+from typing import TypedDict
+
+from singularity_payments import MpesaClient
+from app.db import db
+from app.services.notifications import (
+    send_payment_confirmation_email,
+    send_payment_confirmation_sms,
+)
+
+async def on_confirm(data: C2BConfirmationData) -> None:
+    print("C2B payment confirmed:", {
+        "transactionId": data["TransID"],
+        "amount": data["TransAmount"],
+        "billRefNumber": data["BillRefNumber"],
+        "phone": data["MSISDN"],
+        "transactionTime": data["TransTime"],
+    })
+
+    # 1️ Store payment
+    await db.payments.create(
+        data={
+            "transaction_id": data["TransID"],
+            "amount": float(data["TransAmount"]),
+            "bill_ref_number": data["BillRefNumber"],
+            "phone_number": data["MSISDN"],
+            "transaction_time": datetime.strptime(
+                data["TransTime"], "%Y%m%d%H%M%S"
+            ),
+            "business_short_code": data["BusinessShortCode"],
+            "first_name": data["FirstName"],
+            "middle_name": data.get("MiddleName"),
+            "last_name": data.get("LastName"),
+            "status": "completed",
+        }
+    )
+
+    # 2️ Update order
+    order = await db.orders.update(
+        where={"bill_ref_number": data["BillRefNumber"]},
+        data={
+            "status": "paid",
+            "paid_at": datetime.utcnow(),
+            "transaction_id": data["TransID"],
+        },
+    )
+
+    # 3️ Notify customer
+    await send_payment_confirmation_email(
+        email=order.email,
+        amount=data["TransAmount"],
+        transaction_id=data["TransID"],
+    )
+
+    await send_payment_confirmation_sms(
+        phone=data["MSISDN"],
+        amount=data["TransAmount"],
+        transaction_id=data["TransID"],
+    )
+
+
+async def is_duplicate(transaction_id: str) -> bool:
+    existing = await db.payments.find_unique(
+        where={"transaction_id": transaction_id}
+    )
+    return existing is not None
+
+```
+
+Initialize mpesa client
+```python
+mpesa = MpesaClient(
+    config={
+        "environment": "sandbox",
+        "consumerKey": os.environ["MPESA_CONSUMER_KEY"],
+        "consumerSecret": os.environ["MPESA_CONSUMER_SECRET"],
+        "shortcode": os.environ["MPESA_SHORTCODE"],
+        "passkey": os.environ["MPESA_PASSKEY"],
+        "initiatorName": os.environ["MPESA_INITIATOR_NAME"],
+        "securityCredential": os.environ["MPESA_SECURITY_CREDENTIAL"],
+        "callbackUrl": f'{os.environ["APP_URL"]}/api/mpesa/callback',
+        "resultUrl": f'{os.environ["APP_URL"]}/api/mpesa/result',
+        "timeoutUrl": f'{os.environ["APP_URL"]}/api/mpesa/timeout',
+    },
+    options={
+        "c2bConfirmationOptions": {
+            "onConfirm": on_confirm,
+            "isDuplicate": is_duplicate,
+            "validateIp": True,
+        }
+    },
+)
+```
+
+## Callback Data Structure
+
+### Validation Request Data
+```python
+class C2BCallback(TypedDict):
+    TransactionType: str
+    TransID: str
+    TransTime: str
+    TransAmount: str
+    BusinessShortCode: str
+    BillRefNumber: str
+    InvoiceNumber: NotRequired[str]
+    OrgAccountBalance: NotRequired[str]
+    ThirdPartyTransID: NotRequired[str]
+    MSISDN: str
+    FirstName: NotRequired[str]
+    MiddleName: NotRequired[str]
+    LastName: NotRequired[str]
+
+```
+
+### Validation Response
+
+Your validation endpoint must respond with:
+
+```json
+{
+  "ResultCode": 0,
+  "ResultDesc": "Accepted"
+}
+```
+
+Or to reject:
+
+```json
+{
+  "ResultCode": 1,
+  "ResultDesc": "Rejected - Insufficient amount"
+}
+```

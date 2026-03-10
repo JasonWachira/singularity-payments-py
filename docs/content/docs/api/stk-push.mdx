@@ -1,0 +1,261 @@
+---
+title: STK Push
+description: Accept payments from customers using M-Pesa STK Push
+---
+
+## Overview
+
+STK Push allows you to initiate payment requests directly to your customers' phones. The customer receives a prompt on their phone to enter their M-Pesa PIN and authorize the payment.
+
+## How It Works
+
+1. **Initiate Payment**: Your application sends an STK Push request to M-Pesa
+2. **Customer Receives Prompt**: Customer gets a payment prompt on their phone
+3. **Customer Authorizes**: Customer enters their M-Pesa PIN to complete payment
+4. **Receive Callback**: M-Pesa sends the transaction result to your callback URL
+5. **Process Result**: Your application processes the payment confirmation
+
+A simple illustration below
+```python
+response = mpesaClient.stkPush(
+    {
+        "amount": "100",
+        "phoneNumber": "+2541234567",
+        "accountReference": "INV-001",
+        "transactionDesc": "Payment for order 001"
+    }
+)
+
+```
+The Response is going to look like this if it is successful
+
+```json
+{
+  "success": true,
+  "data": {
+    "MerchantRequestID": "9e2d-4d13-b15f-cbf9a0b7e00f10096",
+    "CheckoutRequestID": "ws_CO_31122025161014683740185793",
+    "ResponseCode": "0",
+    "ResponseDescription": "Success. Request accepted for processing",
+    "CustomerMessage": "Success. Request accepted for processing"
+  }
+}
+```
+## Example
+In a real app, we may want to store transaction details in a database(payments) and update the information according to the transaction result.
+
+Here, I receive a checkout request that contains the product id of a certain product, use it to get the product's price and prompt the user to pay using the exact price.
+I will then store the transaction in a pending status.
+### Initiate payment
+```python
+from typing import TypedDict
+from datetime import datetime
+
+from app.db import db
+from app.db.models import Product, Payment
+from app.lib.mpesa import mpesa
+
+
+class CheckoutRequest(TypedDict):
+    productId: str
+    phoneNumber: str
+
+async def initiate_checkout(request: CheckoutRequest):
+    product_id = request["productId"]
+    phone_number = request["phoneNumber"]
+
+    try:
+        # 1️  Get product and amount
+        product = await db.products.get(id=product_id)
+
+        if not product:
+            raise ValueError("Product not found")
+
+        amount = product.price
+
+        # 2 Initiate M-Pesa STK Push
+        response: StkPushResponse = await mpesa.stkPush({
+            "amount": int(amount),
+            "phoneNumber": phone_number,
+            "accountReference": f"ORDER-{product_id}",
+            "transactionDesc": f"Payment for {product.name}",
+        })
+
+        # 3️ Store payment (pending)
+        await db.payments.insert({
+            "checkout_request_id": response["CheckoutRequestID"],
+            "merchant_request_id": response["MerchantRequestID"],
+            "product_id": product_id,
+            "phone_number": phone_number,
+            "amount": amount,
+            "status": "pending",
+            "created_at": datetime.utcnow(),
+        })
+
+        return {
+            "success": True,
+            "checkoutRequestId": response["CheckoutRequestID"],
+            "message": response["CustomerMessage"],
+        }
+
+    except Exception as error:
+        print("Checkout failed:", error)
+        raise
+
+```
+
+I specify my callback options to update the payments table depending on the result of the transaction
+### Handle Callbacks
+```python
+from datetime import datetime
+
+# Run when transaction was a success
+async def on_success(data: StkCallback) -> None:
+    print("Payment successful:", {
+        "amount": data["amount"],
+        "phone": data["phoneNumber"],
+        "receipt": data["mpesaReceiptNumber"],
+        "transactionDate": data["transactionDate"],
+    })
+
+    await db.payments.update(
+        where={"checkout_request_id": data["checkoutRequestId"]},
+        data={
+            "status": "completed",
+            "mpesa_receipt_number": data["mpesaReceiptNumber"],
+            "transaction_date": datetime.fromisoformat(data["transactionDate"]),
+            "updated_at": datetime.utcnow(),
+        },
+    )
+
+# Run when transaction failed
+async def on_failure(data: StkCallback) -> None:
+    print("Payment failed:", {
+        "resultCode": data["resultCode"],
+        "resultDesc": data["resultDescription"],
+    })
+
+    await db.payments.update(
+        where={"checkout_request_id": data["checkoutRequestId"]},
+        data={
+            "status": "failed",
+            "result_code": data["resultCode"],
+            "result_description": data["resultDescription"],
+            "updated_at": datetime.utcnow(),
+        },
+    )
+
+
+```
+#### Callback Options
+```python
+callback_options = {
+    "onSuccess": on_success,
+    "onFailure": on_failure,
+}
+
+```
+### Initialise mpesa client
+```python
+mpesa = MpesaClient(
+    config,
+    options={
+        "callbackOptions": callback_options,
+    },
+)
+```
+
+## API Reference
+### STK Push Request
+```python
+class STKPushRequest(TypedDict):
+    amount: int
+    phoneNumber: str
+    accountReference: str
+    transactionDesc: str
+
+    callbackUrl: NotRequired[str]
+```
+#### Parameters
+
+| Parameter          | Type   | Required | Description                                                                       |
+| ------------------ | ------ | -------- | --------------------------------------------------------------------------------- |
+| `amount`           | number | Yes      | Payment amount in KES. Minimum: 1                                                 |
+| `phoneNumber`      | string | Yes      | Customer's phone number. Format: `254XXXXXXXXX`                                   |
+| `accountReference` | string | Yes      | Reference for the transaction (invoice number, order ID, etc.). Max 13 characters |
+| `transactionDesc`  | string | Yes      | Description                                                                       |
+| `callbackUrl`      | string | No       | Override the default callback URL for this transaction                            |
+
+The SDK automatically formats phone numbers, but the recommended format is:
+```typescript
+// ✅ Recommended formats
+"254712345678"; // With country code
+"0712345678"; // Will be converted to 254712345678
+"712345678"; // Will be converted to 254712345678
+"+254712345678"; // Will be converted to 254712345678
+
+// ❌ Invalid formats
+"+254 712 345 678"; // Will be cleaned but avoid spaces
+"712-345-678"; // Will be cleaned but avoid dashes
+```
+
+### STK Push Response
+```python
+class STKPushResponse(TypedDict):
+    MerchantRequestID: str
+    CheckoutRequestID: str
+    ResponseCode: str
+    ResponseDescription: str
+    CustomerMessage: str
+```
+
+#### Response Codes
+
+| Code           | Description               | Action                            |
+| -------------- | ------------------------- | --------------------------------- |
+| `0`            | Success. Request accepted | Wait for callback or query status |
+| `1`            | Rejected                  | Check error message and retry     |
+| `500.001.1001` | Invalid credentials       | Verify consumer key/secret        |
+| `400.002.02`   | Invalid phone number      | Check phone number format         |
+
+
+## Best Practices
+
+### 1. Store CheckoutRequestID
+```python
+response = await mpesa.stkPush(
+    {
+        # Body
+    }
+)
+# save to db
+await db.payments.insert({
+            "checkout_request_id": response["CheckoutRequestID"],
+            "status": "PENDING",
+            # other fields
+})
+```
+
+### 2. Implement Duplicate Prevention
+```python
+async def is_duplicate(checkout_request_id):
+    payment = await db.payment.find_unique(
+        where={"checkout_request_id": checkout_request_id}
+    )
+    return payment is not None and payment.status == "SUCCESS"
+
+```
+
+Callback options
+```python
+callback_options = {
+    "isDuplicate": is_duplicate,
+}
+```
+### 3. Validate Callback IPs
+Ensure that callbacks come from Safaricom:
+```python
+callback_options = {
+    "validateIp": True
+}
+```

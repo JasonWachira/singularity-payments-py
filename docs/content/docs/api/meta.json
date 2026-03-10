@@ -1,0 +1,20 @@
+{
+  "title": "API Reference",
+  "icon": "Network",
+  "pages": [
+    "overview",
+    "configuration",
+    "stk-push",
+    "c2b-registration",
+    "c2b-simulation",
+    "b2c",
+    "b2b",
+    "transaction-status",
+    "account-balance",
+    "reversal",
+    "dynamic-qr",
+    "callbacks",
+
+    "rate-limiting"
+  ]
+}

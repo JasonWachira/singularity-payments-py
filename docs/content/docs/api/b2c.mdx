@@ -1,0 +1,463 @@
+---
+title: B2C Payments
+description: Send money from your business to customers using M-Pesa B2C
+---
+
+import { Tab, Tabs } from "fumadocs-ui/components/tabs";
+
+## Overview
+
+B2C (Business to Customer) payments allow you to send money from your business account directly to customer M-Pesa accounts. This is useful for salary payments, refunds, promotions, and other disbursements.
+
+## How It Works
+
+1. **Initiate Payment**: Your application sends a B2C request to M-Pesa
+2. **M-Pesa Processes**: M-Pesa validates and processes the transaction
+3. **Customer Receives**: Money is deposited directly to customer's M-Pesa account
+4. **Receive Callback**: M-Pesa sends the result to your callback URL
+5. **Process Result**: Your application processes the payment confirmation
+
+## Basic Usage
+
+### env
+
+```
+MPESA_SHORTCODE=600998 # This worked for me for sandbox, for production replace with your shortcode
+```
+
+### Server-Side
+
+```python
+response = await mpesa.b2c({
+    "amount": 1000,
+    "phoneNumber": "254712345678",
+    "commandID": "BusinessPayment",
+    "remarks": "Salary payment for January",
+    "occasion": "Payroll",
+    "resultUrl": "https://yourdomain.com/api/mpesa/b2c-result",
+    "timeoutUrl": "https://yourdomain.com/api/mpesa/b2c-timeout",
+})
+```
+
+The `resultUrl` and `timeoutUrl` are required fields. They default to the URLs in the config, but if you are doing more than one type of M-Pesa transaction in your app, you will have different endpoints to handle each transaction.
+
+#### If you are only doing B2C payments
+
+You can update your env to this:
+
+```
+MPESA_RESULT_URL=https://yourdomain.com/api/mpesa/b2c-result
+MPESA_TIMEOUT_URL=https://yourdomain.com/api/mpesa/b2c-timeout
+```
+
+The response will look like this if successful:
+
+```json
+{
+  "ConversationID": "AG_20231222_00004e3c6a87f9f8a4e1",
+  "OriginatorConversationID": "12345-67890-1",
+  "ResponseCode": "0",
+  "ResponseDescription": "Accept the service request successfully."
+}
+```
+
+## Command IDs
+
+B2C supports three types of payments:
+
+| Command ID         | Use Case             | Description                             |
+| ------------------ | -------------------- | --------------------------------------- |
+| `BusinessPayment`  | General payments     | Standard business payments like refunds |
+| `SalaryPayment`    | Salary disbursements | Employee salary payments                |
+| `PromotionPayment` | Promotional offers   | Marketing promotions and rewards        |
+
+It is important that they are accurate as they are subject to different taxation. For example, salary payments are subject to PAYE (Pay As You Earn) tax, while promotional payments are not.
+
+## Complete Example
+
+```python
+from typing import TypedDict
+from datetime import datetime
+
+from app.db import db
+from app.lib.mpesa import mpesa
+
+
+class DisbursementRequest(TypedDict):
+    userId: str
+    amount: float
+    phoneNumber: str
+    reason: str
+
+
+async def process_disbursement(request: DisbursementRequest):
+    user_id = request["userId"]
+    amount = request["amount"]
+    phone_number = request["phoneNumber"]
+    reason = request["reason"]
+
+    try:
+        # 1. Validate user and amount
+        user = await db.users.find_unique(
+            where={"id": user_id}
+        )
+
+        if not user:
+            raise Exception("User not found")
+
+        # 2. Initiate B2C payment
+        response = await mpesa.b2c({
+            "amount": float(amount),
+            "phoneNumber": phone_number,
+            "commandID": "BusinessPayment",
+            "remarks": reason,
+            "occasion": f"Disbursement-{user_id}",
+        })
+
+        # 3. Store the disbursement with pending status
+        await db.disbursements.create(
+            data={
+                "conversation_id": response["ConversationID"],
+                "originator_conversation_id": response["OriginatorConversationID"],
+                "user_id": user_id,
+                "phone_number": phone_number,
+                "amount": amount,
+                "reason": reason,
+                "status": "pending",
+                "created_at": datetime.utcnow(),
+            }
+        )
+
+        return {
+            "success": True,
+            "conversationId": response["ConversationID"],
+            "message": response["ResponseDescription"],
+        }
+
+    except Exception as error:
+        print("Disbursement failed:", error)
+        raise
+```
+
+## Handling Callbacks
+
+Configure callbacks in your M-Pesa client initialization:
+
+```python
+import os
+from datetime import datetime
+from singularity_payments import MpesaClient
+from app.db import db
+
+
+async def on_b2c_result(data):
+    if data["isSuccess"]:
+        print("B2C Payment successful:", {
+            "transactionId": data["transactionId"],
+            "amount": data["amount"],
+            "recipientPhone": data["recipientPhone"],
+            "charges": data["charges"],
+        })
+
+        # Update database
+        await db.disbursements.update(
+            where={"conversation_id": data["conversationId"]},
+            data={
+                "status": "completed",
+                "transaction_id": data["transactionId"],
+                "completed_at": datetime.utcnow(),
+            },
+        )
+
+        # Send notification
+        await send_notification(data["recipientPhone"], data["amount"])
+
+    else:
+        print("B2C Payment failed:", data["errorMessage"])
+
+        # Update database
+        await db.disbursements.update(
+            where={"conversation_id": data["conversationId"]},
+            data={
+                "status": "failed",
+                "error_message": data["errorMessage"],
+                "updated_at": datetime.utcnow(),
+            },
+        )
+
+
+mpesa = MpesaClient(
+    config={
+        # ... your config
+    },
+    options={
+        "callbackOptions": {
+            "onB2CResult": on_b2c_result,
+        }
+    },
+)
+```
+
+## API Reference
+
+### B2C Request
+
+```python
+from typing import TypedDict, Literal, NotRequired
+
+B2CCommandID = Literal["BusinessPayment", "SalaryPayment", "PromotionPayment"]
+
+class B2CRequest(TypedDict):
+    amount: float
+    phoneNumber: str
+    commandID: B2CCommandID
+    remarks: str
+    occasion: NotRequired[str]
+    resultUrl: NotRequired[str]
+    timeoutUrl: NotRequired[str]
+```
+
+#### Parameters
+
+| Parameter     | Type   | Required | Description                                                                |
+| ------------- | ------ | -------- | -------------------------------------------------------------------------- |
+| `amount`      | number | Yes      | Amount to send in KES. Minimum: 10                                         |
+| `phoneNumber` | string | Yes      | Recipient's phone number. Format: `254XXXXXXXXX`                           |
+| `commandID`   | string | Yes      | Type of payment: `BusinessPayment`, `SalaryPayment`, or `PromotionPayment` |
+| `remarks`     | string | Yes      | Transaction remarks. Max 100 characters                                    |
+| `occasion`    | string | No       | Optional additional information                                            |
+| `resultUrl`   | string | No       | Override default result callback URL                                       |
+| `timeoutUrl`  | string | No       | Override default timeout callback URL                                      |
+
+### B2C Response
+
+```python
+class B2CResponse(TypedDict):
+    ConversationID: str
+    OriginatorConversationID: str
+    ResponseCode: str
+    ResponseDescription: str
+```
+
+#### Response Codes
+
+| Code           | Description               | Action                                    |
+| -------------- | ------------------------- | ----------------------------------------- |
+| `0`            | Success. Request accepted | Wait for callback                         |
+| `1`            | Rejected                  | Check error message                       |
+| `500.001.1001` | Invalid credentials       | Verify initiator name/security credential |
+
+### Callback Data Structure
+
+```python
+class B2CCallbackData(TypedDict):
+    isSuccess: bool
+    transactionId: NotRequired[str]
+    amount: NotRequired[float]
+    recipientPhone: NotRequired[str]
+    charges: NotRequired[float]
+    errorMessage: NotRequired[str]
+```
+
+## Best Practices
+
+### 1. Store Conversation IDs
+
+Always store conversation IDs to track payment status:
+
+```python
+response = await mpesa.b2c({ ... })
+
+await db.disbursements.create(
+    data={
+        "conversation_id": response["ConversationID"],
+        "originator_conversation_id": response["OriginatorConversationID"],
+        "status": "PENDING",
+        # ... other fields
+    }
+)
+```
+
+### 2. Validate Recipients
+
+Verify recipient details before initiating payments:
+
+```python
+async def validate_recipient(phone_number: str):
+    user = await db.users.find_first(
+        where={"phone_number": phone_number}
+    )
+
+    if not user or not user.mpesa_verified:
+        raise Exception("Invalid recipient")
+
+    return user
+```
+
+### 3. Handle All Result Codes
+
+Process different payment outcomes appropriately:
+
+```python
+async def on_b2c_result(data):
+    if data["isSuccess"]:
+        await process_successful_payment(data)
+    else:
+        await handle_failed_payment(data)
+
+        # Notify admin for manual review
+        if data.get("errorMessage") and "insufficient funds" in data["errorMessage"]:
+            await notify_admin("B2C failed - insufficient balance")
+```
+
+### 4. Implement Retry Logic
+
+Handle temporary failures with retry mechanisms:
+
+```python
+import asyncio
+
+async def disburse_funds_with_retry(
+    request: DisbursementRequest,
+    max_retries: int = 3,
+):
+    for attempt in range(1, max_retries + 1):
+        try:
+            return await process_disbursement(request)
+        except Exception as error:
+            if attempt == max_retries:
+                raise
+
+            # Wait before retry
+            await asyncio.sleep(attempt)
+```
+
+### 5. Monitor Transaction Charges
+
+Track B2C charges for financial reporting:
+
+```python
+async def on_b2c_result(data):
+    if data["isSuccess"]:
+        # Record charges
+        await db.transaction_charges.create(
+            data={
+                "transaction_id": data["transactionId"],
+                "amount": data["amount"],
+                "charges": data["charges"],
+                "type": "B2C",
+            }
+        )
+```
+
+## Troubleshooting
+
+### "Invalid Initiator"
+
+**Cause**: Incorrect initiator name or security credential
+
+**Solution**:
+
+```bash
+# Verify credentials in developer portal
+# Ensure initiator is approved for B2C transactions
+```
+
+### "Insufficient Balance"
+
+**Cause**: Business account has insufficient funds
+
+**Solution**:
+
+```python
+# Check balance before B2C
+balance = await mpesa.account_balance()
+if balance["availableBalance"] < amount:
+    raise Exception("Insufficient business account balance")
+```
+
+### Callback Not Received
+
+**Causes**:
+
+1. Result URL not publicly accessible
+2. Firewall blocking Safaricom IPs
+3. Route not properly configured
+
+**Solutions**:
+
+```bash
+# 1. Use ngrok for local development
+ngrok http 8000
+
+# 2. Verify route exists
+# /api/mpesa/b2c-result
+
+# 3. Allow Safaricom IPs
+# 196.201.214.200, 196.201.214.206, etc.
+```
+
+### "Transaction Failed"
+
+**Cause**: Recipient phone number invalid or not registered
+
+**Solution**:
+
+```python
+import re
+
+def is_valid_kenyan_phone(phone: str) -> bool:
+    return bool(re.match(r"^254[17]\d{8}$", phone))
+
+
+# Verify M-Pesa registration
+await verify_mpesa_registration(phone_number)
+```
+
+## Security Considerations
+
+### 1. Validate Callback IP
+
+Always validate callbacks are from Safaricom:
+
+```python
+mpesa = MpesaClient(
+    config={ ... },
+    options={
+        "callbackOptions": {
+            "validateIp": True,
+        }
+    },
+)
+```
+
+### 2. Implement Approval Workflow
+
+Add approval for large disbursements:
+
+```python
+async def initiate_disbursement(request: DisbursementRequest):
+    if request["amount"] > 10000:
+        # Require approval
+        await create_approval_request(request)
+        return {"status": "pending_approval"}
+
+    return await process_disbursement(request)
+```
+
+### 3. Rate Limiting
+
+Protect against abuse with rate limits:
+
+```python
+mpesa = MpesaClient(
+    config={ ... },
+    options={
+        "rateLimitOptions": {
+            "enabled": True,
+            "maxRequests": 50,
+            "windowMs": 60000,
+        }
+    },
+)
+```

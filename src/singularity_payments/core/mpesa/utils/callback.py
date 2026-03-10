@@ -83,6 +83,7 @@ class ReversalResult:
     transaction_id: Optional[str] = None
     error_message: Optional[str] = None
 
+
 class CallbackLogger(TypedDict, total=False):
     info: Callable[[str, Any], None]
     error: Callable[[str, Any], None]
@@ -130,6 +131,7 @@ class CallbackHandlerOptions(TypedDict, total=False):
     isDuplicate: Optional[Callable[[str], Union[bool, Awaitable[bool]]]]
     logger: Optional[CallbackLogger]
 
+
 class MpesaCallbackHandler:
     SAFARICOM_IPS = [
         "196.201.214.200",
@@ -160,21 +162,21 @@ class MpesaCallbackHandler:
     }
 
     def __init__(
-        self,
-        on_success: Optional[Callable[[ParsedCallbackData], Union[None, Awaitable[None]]]] = None,
-        on_failure: Optional[Callable[[ParsedCallbackData], Union[None, Awaitable[None]]]] = None,
-        on_callback: Optional[Callable[[ParsedCallbackData], Union[None, Awaitable[None]]]] = None,
-        on_c2b_confirmation: Optional[Callable[[ParsedC2BCallback], Union[None, Awaitable[None]]]] = None,
-        on_c2b_validation: Optional[Callable[[ParsedC2BCallback], Awaitable[bool]]] = None,
-        on_b2c_result: Optional[Callable[[B2CResult], Union[None, Awaitable[None]]]] = None,
-        on_b2b_result: Optional[Callable[[B2BResult], Union[None, Awaitable[None]]]] = None,
-        on_account_balance: Optional[Callable[[AccountBalanceResult], Union[None, Awaitable[None]]]] = None,
-        on_transaction_status: Optional[Callable[[TransactionStatusResult], Union[None, Awaitable[None]]]] = None,
-        on_reversal: Optional[Callable[[ReversalResult], Union[None, Awaitable[None]]]] = None,
-        validate_ip: bool = True,
-        allowed_ips: Optional[List[str]] = None,
-        is_duplicate: Optional[Callable[[str], Union[bool, Awaitable[bool]]]] = None,
-        logger: Optional[logging.Logger] = None,
+            self,
+            on_success: Optional[Callable[[ParsedCallbackData], Union[None, Awaitable[None]]]] = None,
+            on_failure: Optional[Callable[[ParsedCallbackData], Union[None, Awaitable[None]]]] = None,
+            on_callback: Optional[Callable[[ParsedCallbackData], Union[None, Awaitable[None]]]] = None,
+            on_c2b_confirmation: Optional[Callable[[ParsedC2BCallback], Union[None, Awaitable[None]]]] = None,
+            on_c2b_validation: Optional[Callable[[ParsedC2BCallback], Awaitable[bool]]] = None,
+            on_b2c_result: Optional[Callable[[B2CResult], Union[None, Awaitable[None]]]] = None,
+            on_b2b_result: Optional[Callable[[B2BResult], Union[None, Awaitable[None]]]] = None,
+            on_account_balance: Optional[Callable[[AccountBalanceResult], Union[None, Awaitable[None]]]] = None,
+            on_transaction_status: Optional[Callable[[TransactionStatusResult], Union[None, Awaitable[None]]]] = None,
+            on_reversal: Optional[Callable[[ReversalResult], Union[None, Awaitable[None]]]] = None,
+            validate_ip: bool = True,
+            allowed_ips: Optional[List[str]] = None,
+            is_duplicate: Optional[Callable[[str], Union[bool, Awaitable[bool]]]] = None,
+            logger: Optional[logging.Logger] = None,
     ):
         self.on_success = on_success
         self.on_failure = on_failure
@@ -192,34 +194,34 @@ class MpesaCallbackHandler:
         self.logger = logger or logging.getLogger(__name__)
 
     def validate_callback_ip(self, ip_address: str) -> bool:
-       
+
         if not self.validate_ip:
             return True
-        
+
         return ip_address in self.allowed_ips
 
     def get_error_message(self, result_code: int) -> str:
-      
+
         return self.ERROR_MESSAGES.get(
             result_code,
             f"Transaction failed with code: {result_code}"
         )
 
     def format_transaction_date(self, date_str: str) -> str:
-        
+
         year = date_str[0:4]
         month = date_str[4:6]
         day = date_str[6:8]
         hours = date_str[8:10]
         minutes = date_str[10:12]
         seconds = date_str[12:14]
-        
+
         return f"{year}-{month}-{day}T{hours}:{minutes}:{seconds}"
 
     def parse_callback(self, callback: Dict[str, Any]) -> ParsedCallbackData:
-       
+
         stk_callback = callback["Body"]["stkCallback"]
-        
+
         result_code = stk_callback["ResultCode"]
         parsed = ParsedCallbackData(
             merchant_request_id=stk_callback["MerchantRequestID"],
@@ -229,20 +231,20 @@ class MpesaCallbackHandler:
             is_success=(result_code == 0),
             error_message=self.get_error_message(result_code) if result_code != 0 else None
         )
-        
+
         # If transaction was successful, parse metadata
         if result_code == 0 and "CallbackMetadata" in stk_callback:
             metadata = stk_callback["CallbackMetadata"]
             self._extract_metadata(metadata, parsed)
-        
+
         return parsed
 
     def _extract_metadata(self, metadata: Dict[str, Any], parsed: ParsedCallbackData) -> None:
-        
+
         for item in metadata.get("Item", []):
             name = item.get("Name")
             value = item.get("Value")
-            
+
             if name == "Amount":
                 parsed.amount = float(value)
             elif name == "MpesaReceiptNumber":
@@ -270,17 +272,17 @@ class MpesaCallbackHandler:
     def parse_b2c_callback(self, callback: Dict[str, Any]) -> B2CResult:
         result = callback["Result"]
         result_code = result["ResultCode"]
-        
+
         parsed = B2CResult(
             is_success=(result_code == 0),
             error_message=self.get_error_message(result_code) if result_code != 0 else None
         )
-        
+
         if result_code == 0 and "ResultParameters" in result:
             for param in result["ResultParameters"].get("ResultParameter", []):
                 key = param.get("Key")
                 value = param.get("Value")
-                
+
                 if key == "TransactionReceipt":
                     parsed.transaction_id = str(value)
                 elif key == "TransactionAmount":
@@ -289,81 +291,81 @@ class MpesaCallbackHandler:
                     parsed.recipient_phone = str(value)
                 elif key == "B2CChargesPaidAccountAvailableFunds":
                     parsed.charges = float(value)
-        
+
         return parsed
 
     def parse_b2b_callback(self, callback: Dict[str, Any]) -> B2BResult:
         result = callback["Result"]
         result_code = result["ResultCode"]
-        
+
         parsed = B2BResult(
             is_success=(result_code == 0),
             error_message=self.get_error_message(result_code) if result_code != 0 else None
         )
-        
+
         if result_code == 0 and "ResultParameters" in result:
             for param in result["ResultParameters"].get("ResultParameter", []):
                 key = param.get("Key")
                 value = param.get("Value")
-                
+
                 if key == "TransactionReceipt":
                     parsed.transaction_id = str(value)
                 elif key == "TransactionAmount":
                     parsed.amount = float(value)
-        
+
         return parsed
 
     def parse_account_balance_callback(self, callback: Dict[str, Any]) -> AccountBalanceResult:
         result = callback["Result"]
         result_code = result["ResultCode"]
-        
+
         parsed = AccountBalanceResult(
             is_success=(result_code == 0),
             error_message=self.get_error_message(result_code) if result_code != 0 else None
         )
-        
+
         if result_code == 0 and "ResultParameters" in result:
             for param in result["ResultParameters"].get("ResultParameter", []):
                 key = param.get("Key")
                 value = param.get("Value")
-                
+
                 if key == "WorkingAccountAvailableFunds":
                     parsed.working_balance = float(value)
                 elif key == "AvailableBalance":
                     parsed.available_balance = float(value)
                 elif key == "BookedBalance":
                     parsed.booked_balance = float(value)
-        
+
         return parsed
 
     def parse_transaction_status_callback(self, callback: Dict[str, Any]) -> TransactionStatusResult:
         result = callback["Result"]
         result_code = result["ResultCode"]
-        
+
         parsed = TransactionStatusResult(
             is_success=(result_code == 0),
             originator_conversation_id=result.get("OriginatorConversationID"),
             error_message=self.get_error_message(result_code) if result_code != 0 else None
         )
-        
+
         if result_code == 0 and "ResultParameters" in result:
             for param in result["ResultParameters"].get("ResultParameter", []):
                 key = param.get("Key")
                 value = param.get("Value")
-                
+
                 if key == "ReceiptNo":
                     parsed.receipt_no = str(value)
                 elif key == "TransactionAmount":
                     parsed.amount = float(value)
                 elif key == "TransCompletedTime":
                     parsed.completed_time = str(value)
-        
+
         return parsed
 
     def parse_reversal_callback(self, callback: Dict[str, Any]) -> ReversalResult:
         result = callback["Result"]
         result_code = result["ResultCode"]
-        
+
         return ReversalResult(
             is_success=(result_code == 0),
             transaction_id=result.get("TransactionID"),
@@ -371,42 +373,38 @@ class MpesaCallbackHandler:
         )
 
     async def handle_callback(
-        self,
-        callback: Dict[str, Any],
-        ip_address: Optional[str] = None
+            self,
+            callback: Dict[str, Any],
+            ip_address: Optional[str] = None
     ) -> None:
         # Validate IP if provided
         if ip_address and not self.validate_callback_ip(ip_address):
             self.logger.warning(f"Invalid callback IP: {ip_address}")
             raise ValueError(f"Invalid callback IP: {ip_address}")
-        
-        
+
         parsed = self.parse_callback(callback)
-        
+
         self.logger.info(
             f"Processing STK callback - CheckoutRequestID: {parsed.checkout_request_id}, "
             f"ResultCode: {parsed.result_code}"
         )
-        
-        
+
         if self.is_duplicate:
             is_dupe = self.is_duplicate(parsed.checkout_request_id)
             if hasattr(is_dupe, '__await__'):
                 is_dupe = await is_dupe
-            
+
             if is_dupe:
                 self.logger.warning(
                     f"Duplicate callback detected - CheckoutRequestID: {parsed.checkout_request_id}"
                 )
-                return  
-        
-        
+                return
+
         if self.on_callback:
             result = self.on_callback(parsed)
             if hasattr(result, '__await__'):
                 await result
-        
-        
+
         if parsed.is_success and self.on_success:
             result = self.on_success(parsed)
             if hasattr(result, '__await__'):
@@ -418,20 +416,19 @@ class MpesaCallbackHandler:
 
     async def handle_c2b_validation(self, callback: Dict[str, Any]) -> bool:
         parsed = self.parse_c2b_callback(callback)
-        
+
         self.logger.info(f"Processing C2B validation - TransactionID: {parsed.transaction_id}")
-        
+
         if self.on_c2b_validation:
             return await self.on_c2b_validation(parsed)
-        
-        
+
         return True
 
     async def handle_c2b_confirmation(self, callback: Dict[str, Any]) -> None:
         parsed = self.parse_c2b_callback(callback)
-        
+
         self.logger.info(f"Processing C2B confirmation - TransactionID: {parsed.transaction_id}")
-        
+
         if self.on_c2b_confirmation:
             result = self.on_c2b_confirmation(parsed)
             if hasattr(result, '__await__'):

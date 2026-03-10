@@ -10,6 +10,7 @@ src/singularity_payments.egg-info/top_level.txt
 src/singularity_payments/core/__init__.py
 src/singularity_payments/core/mpesa/__init__.py
 src/singularity_payments/core/mpesa/client/__init__.py
+src/singularity_payments/core/mpesa/client/factory.py
 src/singularity_payments/core/mpesa/client/mpesa_client.py
 src/singularity_payments/core/mpesa/types/config.py
 src/singularity_payments/core/mpesa/types/mpesa.py
@@ -27,3 +28,15 @@ src/singularity_payments/packages/django/mpesa/settings.py
 src/singularity_payments/packages/django/mpesa/urls.py
 src/singularity_payments/packages/django/mpesa/views.py
 src/singularity_payments/packages/django/mpesa/wrap_view.py
+src/singularity_payments/packages/flask/__init__.py
+src/singularity_payments/packages/flask/blueprint.py
+src/singularity_payments/packages/flask/create.py
+src/singularity_payments/packages/flask/routes/__init__.py
+src/singularity_payments/packages/flask/routes/b2b.py
+src/singularity_payments/packages/flask/routes/b2c.py
+src/singularity_payments/packages/flask/routes/balance.py
+src/singularity_payments/packages/flask/routes/callbacks.py
+src/singularity_payments/packages/flask/routes/generate_qr.py
+src/singularity_payments/packages/flask/routes/reversal.py
+src/singularity_payments/packages/flask/routes/stk.py
+src/singularity_payments/packages/flask/routes/transaction_status.py
