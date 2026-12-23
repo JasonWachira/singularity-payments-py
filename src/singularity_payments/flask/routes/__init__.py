@@ -9,8 +9,7 @@ from .balance import register_balance_routes
 # ... other route modules
 
 
-def register_routes(mpesa_bp, mpesa_client):
-    register_callback_routes(mpesa_bp, mpesa_client)
+def register_client_routes(mpesa_bp, mpesa_client):
     register_stk_routes(mpesa_bp, mpesa_client)
     register_b2b_routes(mpesa_bp, mpesa_client)
     register_b2c_routes(mpesa_bp, mpesa_client)

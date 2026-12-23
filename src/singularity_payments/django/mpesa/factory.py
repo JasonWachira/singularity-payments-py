@@ -2,11 +2,11 @@ from singularity_payments.core.mpesa.utils.callback import MpesaCallbackHandler
 from .urls import mpesa_urls
 from singularity_payments.core.mpesa.client.mpesa_client import MpesaClient
 
-def create_mpesa(config, options=None):
+def create_mpesa(config, options=None, authorize=None):
     options = options or {}
     callback_options = options.get("callbackOptions", {})
 
-    client = MpesaClient(config, options)
+    client = MpesaClient(config, {k: v for k, v in options.items() if k != "callbackOptions"})
 
     handler = MpesaCallbackHandler(
         on_success=callback_options.get("onSuccess"),
@@ -22,5 +22,5 @@ def create_mpesa(config, options=None):
     return {
         "client": client,
         "handler": handler,
-        "urls": mpesa_urls(),
+        "urls": mpesa_urls(authorize),
     }
