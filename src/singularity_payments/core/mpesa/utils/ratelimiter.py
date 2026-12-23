@@ -25,12 +25,13 @@ class RateLimiter:
             **options,
         }
         self.store: Dict[str, RateLimitEntry] = {}
-        self._cleanup_task: Optional[asyncio.Task] = None
-        self._start_cleanup()
 
     async def checkLimit(self, key: str) -> None:
         full_key = f"{self.options['keyPrefix']}:{key}"
         now = int(time.time() * 1000)
+
+        # Drop expired windows here: no background task or event loop needed.
+        self.store = {k: v for k, v in self.store.items() if now < v["resetAt"]}
 
         entry = self.store.get(full_key)
 
@@ -84,22 +85,7 @@ class RateLimiter:
     def resetAll(self) -> None:
         self.store.clear()
 
-    def _start_cleanup(self) -> None:
-        async def cleanup():
-            while True:
-                await asyncio.sleep(60)
-                now = int(time.time() * 1000)
-                self.store = {
-                    k: v for k, v in self.store.items()
-                    if now < v["resetAt"]
-                }
-
-        self._cleanup_task = asyncio.create_task(cleanup())
-
     def destroy(self) -> None:
-        if self._cleanup_task:
-            self._cleanup_task.cancel()
-            self._cleanup_task = None
         self.store.clear()
 
 

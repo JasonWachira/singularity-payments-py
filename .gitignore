@@ -16,4 +16,4 @@ coverage/
 .output/
 .vscode/
 *.tsbuildinfo
-examples
+*.egg-info/

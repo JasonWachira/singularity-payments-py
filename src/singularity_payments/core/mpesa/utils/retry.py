@@ -3,7 +3,7 @@ import math
 import random
 from typing import TypedDict, Callable, Awaitable
 
-from .errors import MpesaError, MpesaNetworkError, MpesaRateLimitError
+from .errors import MpesaError, MpesaNetworkError, MpesaRateLimitError, MpesaTimeoutError
 
 class RetryOptions(TypedDict, total=False):
     maxRetries: int
@@ -33,11 +33,11 @@ def isRetryableError(error: Exception, retryableStatusCodes: list[int]) -> bool:
     if isinstance(error, MpesaNetworkError):
        return getattr(error, "is_retryable", False)
 
-    if isinstance(error, MpesaRateLimitError):
+    if isinstance(error, (MpesaRateLimitError, MpesaTimeoutError)):
         return True
 
     if isinstance(error, MpesaError) and getattr(error, "status_code", None):
-        return error["status_code"] in retryableStatusCodes
+        return error.status_code in retryableStatusCodes
 
     if (
         getattr(error, "name", None) == "FetchError"
@@ -55,7 +55,7 @@ def calculateDelay(
     error: Exception | None = None,
 ) -> int:
     if isinstance(error, MpesaRateLimitError) and getattr(error, "retry_after", None):
-        return error["retry_after"] * 1000
+        return error.retry_after * 1000
 
     delay = min(
         options["initialDelayMs"]
