@@ -8,25 +8,25 @@ A modern Python SDK for integrating M-Pesa payments into your applications. Buil
 
 ## Features
 
-- ✅ **Easy to Use** - Simple, intuitive API that gets you up and running in minutes
-- ✅ **Auto Retry** - Built-in retry logic with exponential backoff for failed requests
-- ✅ **Rate Limiting** - Protect your application with configurable rate limits
-- ✅ **Multiple Frameworks** - Support for Django, FastAPI, and Flask
-- ✅ **Secure** - IP validation, duplicate prevention, and secure credential handling
-- ✅ **Lightweight** - Minimal dependencies, optimized for performance
-- ✅ **Great Documentation** - Detailed docs with real-world examples
+-  **Easy to Use** - Simple, intuitive API that gets you up and running in minutes
+-  **Auto Retry** - Built-in retry logic with exponential backoff for failed requests
+-  **Rate Limiting** - Protect your application with configurable rate limits
+-  **Multiple Frameworks** - Support for Django, FastAPI, and Flask
+-  **Secure** - IP validation, duplicate prevention, and secure credential handling
+-  **Lightweight** - Minimal dependencies, optimized for performance
+-  **Great Documentation** - Detailed docs with real-world examples
 
 ## Supported M-Pesa APIs
 
-- ✅ STK Push (Lipa Na M-Pesa Online)
-- ✅ STK Query (STK Transaction Status)
-- ✅ C2B (Customer to Business)
-- ✅ B2C (Business to Customer)
-- ✅ B2B (Business to Business)
-- ✅ Account Balance
-- ✅ Transaction Status
-- ✅ Reversal
-- ✅ Dynamic QR Code Generation
+-  STK Push (Lipa Na M-Pesa Online)
+-  STK Query (STK Transaction Status)
+-  C2B (Customer to Business)
+-  B2C (Business to Customer)
+-  B2B (Business to Business)
+-  Account Balance
+-  Transaction Status
+-  Reversal
+-  Dynamic QR Code Generation
 
 ## Installation
 
