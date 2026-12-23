@@ -19,6 +19,7 @@ from ..utils.errors import (
     MpesaNetworkError,
     parse_mpesa_api_error,
 )
+from ..utils.errors import MpesaError
 from ..utils.retry import retryWithBackoff, RetryOptions
 from ..utils.ratelimiter import RateLimiter, RedisLike, RedisRateLimiter
 
@@ -44,7 +45,7 @@ class MpesaClient:
         self.options = options or {}
 
         self.callbackHandler = MpesaCallbackHandler(
-            self.options.get("callbackOptions")
+            **(self.options.get("callbackOptions") or {})
         )
 
         self.retryOptions = self.options.get("retryOptions")
@@ -69,6 +70,7 @@ class MpesaClient:
             endpoint: str,
             payload: dict,
             ratelimitKey: str | None = None,
+            retry: bool = False,
     ):
         async def _request():
             if self.ratelimiter and ratelimitKey:
@@ -100,18 +102,23 @@ class MpesaClient:
 
                         return await response.json()
 
+            except MpesaError:
+                raise
+
             except asyncio.TimeoutError:
                 raise MpesaTimeoutError(f"Request timed out for {endpoint}")
 
             except Exception as error:
-                if hasattr(error, "statusCode"):
-                    raise
                 raise MpesaNetworkError(
                     f"Network error on {endpoint}: {error}",
                     True,
                     error,
                 )
 
+        # Retrying a payment whose first attempt may have reached M-Pesa can
+        # charge or pay twice, so only calls marked safe are retried.
+        if not retry:
+            return await _request()
         return await retryWithBackoff(_request, self.retryOptions)
 
     def validateAndFormatPhone(self, phone: str) -> str:
@@ -174,6 +181,7 @@ class MpesaClient:
             "/mpesa/stkpushquery/v1/query",
             payload,
             f"query:{request['CheckoutRequestID']}",
+            retry=True,
         )
 
     async def registerC2BUrl(self, request: C2BRegisterRequest) -> C2BRegisterResponse:
@@ -191,6 +199,7 @@ class MpesaClient:
             "/mpesa/c2b/v1/registerurl",
             payload,
             "c2b:register",
+            retry=True,
         )
 
     async def b2c(self, request: B2CRequest) -> B2CResponse:
@@ -290,7 +299,7 @@ class MpesaClient:
         return await self.makeRequest(
             "/mpesa/accountbalance/v1/query",
             payload,
-            "balance",
+            "balance", retry=True
         )
 
     async def transactionStatus(
@@ -315,7 +324,7 @@ class MpesaClient:
         return await self.makeRequest(
             "/mpesa/transactionstatus/v1/query",
             payload,
-            f"status:{request['transactionID']}",
+            f"status:{request['transactionID']}", retry=True
         )
 
     async def reversal(self, request: ReversalRequest) -> ReversalResponse:
@@ -370,6 +379,7 @@ class MpesaClient:
             "/mpesa/qrcode/v1/generate",
             payload,
             f"qr:{request['refNo']}",
+            retry=True,
         )
 
     def getCallbackHandler(self) -> MpesaCallbackHandler:

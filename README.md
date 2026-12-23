@@ -121,6 +121,19 @@ mpesa = MpesaClient(
 )
 ```
 
+## Securing your endpoints
+
+Flask and Django only expose routes that call M-Pesa (STK push, B2C, B2B, reversal and so on) when you pass an `authorize` function:
+
+```python
+create_mpesa_flask(app, config, authorize=is_admin)   # is_admin() -> bool, uses flask.request
+urlpatterns = [path("api/mpesa/", include(mpesa_urls(authorize=is_admin)))]  # is_admin(request) -> bool
+```
+
+Callbacks are accepted only from Safaricom IP addresses. Behind a reverse proxy, configure it (for example with Werkzeug's `ProxyFix`) so the real client address reaches your app.
+
+Payment requests are never retried automatically. If one times out, check its status before sending it again.
+
 ## Advanced Features
 
 ### Rate Limiting

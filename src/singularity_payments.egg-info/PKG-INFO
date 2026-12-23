@@ -7,8 +7,10 @@ Description-Content-Type: text/markdown
 Requires-Dist: requests
 Requires-Dist: aiohttp
 Requires-Dist: python-dotenv
+Requires-Dist: httpx
+Requires-Dist: cryptography
 Provides-Extra: flask
-Requires-Dist: flask>=3.0; extra == "flask"
+Requires-Dist: flask[async]>=3.0; extra == "flask"
 Provides-Extra: django
 Requires-Dist: Django>=4.2; extra == "django"
 Provides-Extra: fastapi
@@ -25,25 +27,25 @@ A modern Python SDK for integrating M-Pesa payments into your applications. Buil
 
 ## Features
 
-- ✅ **Easy to Use** - Simple, intuitive API that gets you up and running in minutes
-- ✅ **Auto Retry** - Built-in retry logic with exponential backoff for failed requests
-- ✅ **Rate Limiting** - Protect your application with configurable rate limits
-- ✅ **Multiple Frameworks** - Support for Django, FastAPI, and Flask
-- ✅ **Secure** - IP validation, duplicate prevention, and secure credential handling
-- ✅ **Lightweight** - Minimal dependencies, optimized for performance
-- ✅ **Great Documentation** - Detailed docs with real-world examples
+-  **Easy to Use** - Simple, intuitive API that gets you up and running in minutes
+-  **Auto Retry** - Built-in retry logic with exponential backoff for failed requests
+-  **Rate Limiting** - Protect your application with configurable rate limits
+-  **Multiple Frameworks** - Support for Django, FastAPI, and Flask
+-  **Secure** - IP validation, duplicate prevention, and secure credential handling
+-  **Lightweight** - Minimal dependencies, optimized for performance
+-  **Great Documentation** - Detailed docs with real-world examples
 
 ## Supported M-Pesa APIs
 
-- ✅ STK Push (Lipa Na M-Pesa Online)
-- ✅ STK Query (STK Transaction Status)
-- ✅ C2B (Customer to Business)
-- ✅ B2C (Business to Customer)
-- ✅ B2B (Business to Business)
-- ✅ Account Balance
-- ✅ Transaction Status
-- ✅ Reversal
-- ✅ Dynamic QR Code Generation
+-  STK Push (Lipa Na M-Pesa Online)
+-  STK Query (STK Transaction Status)
+-  C2B (Customer to Business)
+-  B2C (Business to Customer)
+-  B2B (Business to Business)
+-  Account Balance
+-  Transaction Status
+-  Reversal
+-  Dynamic QR Code Generation
 
 ## Installation
 
@@ -137,6 +139,19 @@ mpesa = MpesaClient(
     }
 )
 ```
+
+## Securing your endpoints
+
+Flask and Django only expose routes that call M-Pesa (STK push, B2C, B2B, reversal and so on) when you pass an `authorize` function:
+
+```python
+create_mpesa_flask(app, config, authorize=is_admin)   # is_admin() -> bool, uses flask.request
+urlpatterns = [path("api/mpesa/", include(mpesa_urls(authorize=is_admin)))]  # is_admin(request) -> bool
+```
+
+Callbacks are accepted only from Safaricom IP addresses. Behind a reverse proxy, configure it (for example with Werkzeug's `ProxyFix`) so the real client address reaches your app.
+
+Payment requests are never retried automatically. If one times out, check its status before sending it again.
 
 ## Advanced Features
 

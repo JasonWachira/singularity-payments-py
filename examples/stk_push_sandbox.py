@@ -1,4 +1,4 @@
-from core.mpesa.client.mpesa_client import MpesaClient
+from singularity_payments.core.mpesa.client.mpesa_client import MpesaClient
 import os
 import asyncio
 from dotenv import load_dotenv
@@ -29,7 +29,7 @@ async def main():
 
     response = await client.stkPush({
        "amount": 1,
-       "phoneNumber": "254741980743",
+       "phoneNumber": "254700000000",
        "transactionDesc" : "Payment",
        "accountReference" : "Payment"
     })

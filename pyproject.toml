@@ -12,7 +12,8 @@ dependencies = [
   "requests",
   "aiohttp",
   "python-dotenv",
-  "httpx"
+  "httpx",
+  "cryptography"
 ]
 
 [project.optional-dependencies]
